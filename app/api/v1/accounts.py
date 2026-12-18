@@ -9,14 +9,14 @@ from app.api.deps import (
     DbSessionDep,
     OptionalIdempotencyKeyDep,
 )
-from app.schemas.accounts import (
+from app.schemas import (
     AccountCreateRequest,
     AccountResponse,
     AccountStatusUpdateRequest,
     DepositRequest,
+    ErrorResponse,
     LedgerPageResponse,
 )
-from app.schemas.common import ErrorResponse
 from app.services import account_service
 
 router = APIRouter(prefix="/accounts", tags=["Accounts"])

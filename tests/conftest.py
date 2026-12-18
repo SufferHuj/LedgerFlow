@@ -2,6 +2,7 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -15,30 +16,38 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from alembic import command
-from framework.clients.accounts_client import AccountsClient
-from framework.clients.auth_client import AuthClient
-from framework.clients.transfers_client import TransfersClient
+from framework.api import LedgerApi
 from framework.config import TestSettings, get_test_settings
-from framework.db.assertions import LedgerVerifier
-from framework.factories.payloads import make_user_credentials
-from framework.http.requester import AsyncRequester
-from framework.models.contracts import UserContract
-from framework.utils.seed import SeededDataGenerator, compute_worker_seed, resolve_base_seed
-from framework.ws.client import AsyncWSClient
+from framework.contracts import AccountContract, CurrencyLiteral, UserContract
+from framework.db import LedgerVerifier
+from framework.requester import AsyncRequester
+from framework.seed import SeededDataGenerator, compute_worker_seed, resolve_base_seed
+from framework.ws import AsyncWSClient
 
-_SEED_STASH_KEY = pytest.StashKey[int]()
-_WORKER_STASH_KEY = pytest.StashKey[str]()
+_SEED_KEY = pytest.StashKey[int]()
+_WORKER_KEY = pytest.StashKey[str]()
 
 
 @dataclass(frozen=True, slots=True)
-class AuthenticatedActor:
+class Actor:
     user: UserContract
     password: str
     access_token: str
     refresh_token: str
+    api: LedgerApi
+
+    async def open_account(
+        self,
+        currency: CurrencyLiteral = "RUB",
+        deposit: Decimal | str | None = None,
+    ) -> AccountContract:
+        acc = await self.api.create_account(currency)
+        if deposit is not None:
+            acc, _ = await self.api.deposit(acc.id, deposit)
+        return acc
 
 
-UserActorFactory = Callable[[str], Awaitable[AuthenticatedActor]]
+UserFactory = Callable[[str], Awaitable[Actor]]
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -47,28 +56,24 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store",
         default=None,
         type=int,
-        help="Deterministic base seed for test data generation (supports pytest-xdist shift).",
+        help="Base seed for deterministic data generation (shifts automatically under xdist).",
     )
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    cli_seed: int | None = config.getoption("--seed")
-    base_seed = resolve_base_seed(cli_seed=cli_seed)
+    base_seed = resolve_base_seed(cli_seed=config.getoption("--seed"))
     worker_id = os.environ.get("PYTEST_XDIST_WORKER", "master")
-    config.stash[_SEED_STASH_KEY] = base_seed
-    config.stash[_WORKER_STASH_KEY] = worker_id
+    config.stash[_SEED_KEY] = base_seed
+    config.stash[_WORKER_KEY] = worker_id
     if hasattr(config.option, "hypothesis_seed") and config.option.hypothesis_seed is None:
         config.option.hypothesis_seed = str(compute_worker_seed(base_seed, worker_id))
 
 
 def pytest_report_header(config: pytest.Config) -> str:
-    base_seed = config.stash[_SEED_STASH_KEY]
-    worker_id = config.stash[_WORKER_STASH_KEY]
-    effective_seed = compute_worker_seed(base_seed, worker_id)
-    return (
-        f"[LedgerFlow QA] base_seed={base_seed} | worker={worker_id} "
-        f"| effective_seed={effective_seed} (reproduce with: pytest --seed={base_seed})"
-    )
+    base_seed = config.stash[_SEED_KEY]
+    worker_id = config.stash[_WORKER_KEY]
+    eff = compute_worker_seed(base_seed, worker_id)
+    return f"[LedgerFlow QA] seed={base_seed} worker={worker_id} effective={eff}"
 
 
 @pytest.fixture(scope="session")
@@ -78,33 +83,31 @@ def test_settings() -> TestSettings:
 
 @pytest.fixture(scope="session")
 def session_seed(pytestconfig: pytest.Config) -> int:
-    return pytestconfig.stash[_SEED_STASH_KEY]
+    return pytestconfig.stash[_SEED_KEY]
 
 
 @pytest.fixture(scope="session")
 def worker_id(pytestconfig: pytest.Config) -> str:
-    return pytestconfig.stash[_WORKER_STASH_KEY]
+    return pytestconfig.stash[_WORKER_KEY]
 
 
 @pytest.fixture(scope="session")
-def data_generator(session_seed: int, worker_id: str) -> SeededDataGenerator:
+def data_gen(session_seed: int, worker_id: str) -> SeededDataGenerator:
     return SeededDataGenerator(seed=session_seed, worker_id=worker_id)
 
 
-def _run_alembic_upgrade_sync(database_url: str) -> None:
-    repo_root = Path(__file__).resolve().parent.parent
-    alembic_cfg = AlembicConfig(str(repo_root / "alembic.ini"))
-    alembic_cfg.set_main_option("script_location", str(repo_root / "alembic"))
-    alembic_cfg.attributes["database_url"] = database_url
-    alembic_cfg.attributes["configure_logger"] = False
-    command.upgrade(alembic_cfg, "head")
+def _upgrade_alembic_sync(database_url: str) -> None:
+    root = Path(__file__).resolve().parent.parent
+    cfg = AlembicConfig(str(root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(root / "alembic"))
+    cfg.attributes["database_url"] = database_url
+    cfg.attributes["configure_logger"] = False
+    command.upgrade(cfg, "head")
 
 
 @pytest.fixture(scope="session")
 async def db_engine(test_settings: TestSettings) -> AsyncGenerator[AsyncEngine]:
-    # Apply Alembic migrations (serialized internally via pg_advisory_xact_lock in alembic/env.py)
-    await asyncio.to_thread(_run_alembic_upgrade_sync, test_settings.database_url)
-
+    await asyncio.to_thread(_upgrade_alembic_sync, test_settings.database_url)
     engine = create_async_engine(
         test_settings.database_url,
         pool_size=5,
@@ -135,9 +138,7 @@ async def db_session(
 
 
 @pytest.fixture(scope="session")
-def ledger_verifier(
-    db_session_factory: async_sessionmaker[AsyncSession],
-) -> LedgerVerifier:
+def ledger_verifier(db_session_factory: async_sessionmaker[AsyncSession]) -> LedgerVerifier:
     return LedgerVerifier(db_session_factory)
 
 
@@ -153,10 +154,7 @@ async def http_client(test_settings: TestSettings) -> AsyncGenerator[httpx.Async
 
 
 @pytest.fixture(scope="session")
-def requester(
-    http_client: httpx.AsyncClient,
-    test_settings: TestSettings,
-) -> AsyncRequester:
+def requester(http_client: httpx.AsyncClient, test_settings: TestSettings) -> AsyncRequester:
     return AsyncRequester(
         http_client,
         max_retries=test_settings.http_max_retries,
@@ -166,69 +164,53 @@ def requester(
 
 
 @pytest.fixture(scope="session")
+def api(requester: AsyncRequester) -> LedgerApi:
+    return LedgerApi(requester)
+
+
+@pytest.fixture(scope="session")
 def ws_client(test_settings: TestSettings) -> AsyncWSClient:
-    return AsyncWSClient(
-        test_settings.ws_base_url,
-        extra_secrets=[test_settings.admin_password],
-    )
-
-
-@pytest.fixture(scope="session")
-def auth_client(requester: AsyncRequester) -> AuthClient:
-    return AuthClient(requester)
-
-
-@pytest.fixture(scope="session")
-def accounts_client(requester: AsyncRequester) -> AccountsClient:
-    return AccountsClient(requester)
-
-
-@pytest.fixture(scope="session")
-def transfers_client(requester: AsyncRequester) -> TransfersClient:
-    return TransfersClient(requester)
+    return AsyncWSClient(test_settings.ws_base_url, extra_secrets=[test_settings.admin_password])
 
 
 @pytest.fixture(scope="session")
 def user_factory(
-    auth_client: AuthClient,
+    api: LedgerApi,
     requester: AsyncRequester,
     ws_client: AsyncWSClient,
-    data_generator: SeededDataGenerator,
-) -> UserActorFactory:
-    async def _create_actor(prefix: str = "user") -> AuthenticatedActor:
-        creds = make_user_credentials(data_generator, prefix=prefix)
+    data_gen: SeededDataGenerator,
+) -> UserFactory:
+    async def _create(prefix: str = "user") -> Actor:
+        creds = data_gen.user_credentials(prefix=prefix)
         requester.register_secret(creds.password)
         ws_client.register_secret(creds.password)
-        user = await auth_client.register(
+        user = await api.register(
             email=creds.email,
             password=creds.password,
             full_name=creds.full_name,
         )
-        tokens = await auth_client.login(email=creds.email, password=creds.password)
-        return AuthenticatedActor(
+        tokens = await api.login(email=creds.email, password=creds.password)
+        return Actor(
             user=user,
             password=creds.password,
             access_token=tokens.access_token,
             refresh_token=tokens.refresh_token,
+            api=api.with_token(tokens.access_token),
         )
 
-    return _create_actor
+    return _create
 
 
 @pytest.fixture(scope="session")
-async def admin_actor(
-    auth_client: AuthClient,
-    test_settings: TestSettings,
-) -> AuthenticatedActor:
-    tokens = await auth_client.login(
-        email=test_settings.admin_email,
-        password=test_settings.admin_password,
-    )
-    admin_user = await auth_client.me(access_token=tokens.access_token)
+async def admin_actor(api: LedgerApi, test_settings: TestSettings) -> Actor:
+    tokens = await api.login(email=test_settings.admin_email, password=test_settings.admin_password)
+    admin_api = api.with_token(tokens.access_token)
+    admin_user = await admin_api.me()
     assert admin_user.role == "ADMIN"
-    return AuthenticatedActor(
+    return Actor(
         user=admin_user,
         password=test_settings.admin_password,
         access_token=tokens.access_token,
         refresh_token=tokens.refresh_token,
+        api=admin_api,
     )

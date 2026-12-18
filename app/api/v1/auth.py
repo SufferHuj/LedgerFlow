@@ -1,14 +1,14 @@
 from fastapi import APIRouter, status
 
 from app.api.deps import CurrentUserDep, DbSessionDep
-from app.schemas.auth import (
+from app.schemas import (
+    ErrorResponse,
     LoginRequest,
     RefreshTokenRequest,
     RegisterRequest,
     TokenPairResponse,
     UserResponse,
 )
-from app.schemas.common import ErrorResponse
 from app.services import auth_service
 
 router = APIRouter(prefix="/auth", tags=["Auth"])

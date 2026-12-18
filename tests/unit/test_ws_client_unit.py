@@ -4,61 +4,46 @@ from typing import Any
 
 import pytest
 
-from framework.ws.client import AccountEventStream
+from framework.ws import AccountEventStream
 
 
-class _FakeWSConnection:
+class _StubWS:
     def __init__(self, frames: list[str]) -> None:
-        self._queue: asyncio.Queue[str] = asyncio.Queue()
-        for frame in frames:
-            self._queue.put_nowait(frame)
+        self._q: asyncio.Queue[str] = asyncio.Queue()
+        for f in frames:
+            self._q.put_nowait(f)
         self.sent: list[str] = []
-        self.close_code: int | None = None
 
     async def recv(self) -> str:
-        return await self._queue.get()
+        return await self._q.get()
 
     async def send(self, message: str) -> None:
         self.sent.append(message)
 
 
 @pytest.mark.unit
-async def test_account_event_stream_buffers_out_of_order_events() -> None:
-    fake_conn: Any = _FakeWSConnection(
+async def test_ws_stream_out_of_order_buffering_and_timeout_masking() -> None:
+    conn: Any = _StubWS(
         [
             json.dumps({"event": "subscribed", "balance": "0.00"}),
             json.dumps({"event": "account.deposited", "amount": "100.00"}),
             json.dumps({"event": "transfer.debit", "amount": "40.00"}),
         ]
     )
-    stream = AccountEventStream(fake_conn)
+    stream = AccountEventStream(conn)
 
-    debit = await stream.wait_for_event("transfer.debit", wait_seconds=1.0)
-    assert debit["amount"] == "40.00"
-
-    # Previously buffered events must remain retrievable in order
-    sub = await stream.next_event(wait_seconds=1.0)
-    dep = await stream.wait_for_event("account.deposited", wait_seconds=1.0)
-    assert sub["event"] == "subscribed"
-    assert dep["amount"] == "100.00"
+    assert (await stream.wait_for("transfer.debit", wait_seconds=1.0))["amount"] == "40.00"
+    assert (await stream.next_event(wait_seconds=1.0))["event"] == "subscribed"
+    assert (await stream.wait_for("account.deposited", wait_seconds=1.0))["amount"] == "100.00"
 
     await stream.send_text("ping")
-    assert fake_conn.sent == ["ping"]
+    assert conn.sent == ["ping"]
 
+    secret_conn: Any = _StubWS([json.dumps({"event": "x", "access_token": "raw_ws_secret"})])
+    with pytest.raises(TimeoutError) as exc:
+        await AccountEventStream(secret_conn).wait_for("missing", wait_seconds=0.05)
+    assert "raw_ws_secret" not in str(exc.value) and "***REDACTED***" in str(exc.value)
 
-@pytest.mark.unit
-async def test_account_event_stream_redacts_secrets_on_timeout_and_rejects_non_dict() -> None:
-    fake_conn: Any = _FakeWSConnection(
-        [json.dumps({"event": "other", "access_token": "raw_buffered_secret_val"})]
-    )
-    stream = AccountEventStream(fake_conn)
-
-    with pytest.raises(TimeoutError) as exc_info:
-        await stream.wait_for_event("never_arrives", wait_seconds=0.05)
-    assert "raw_buffered_secret_val" not in str(exc_info.value)
-    assert "***REDACTED***" in str(exc_info.value)
-
-    bad_conn: Any = _FakeWSConnection([json.dumps(["not", "an", "object"])])
-    bad_stream = AccountEventStream(bad_conn)
+    bad_conn: Any = _StubWS([json.dumps(["not-a-dict"])])
     with pytest.raises(AssertionError, match="Expected JSON object"):
-        await bad_stream.next_event(wait_seconds=0.5)
+        await AccountEventStream(bad_conn).next_event(wait_seconds=0.5)

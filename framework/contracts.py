@@ -9,15 +9,13 @@ from pydantic import BaseModel, BeforeValidator, Field
 _MONEY_2DP_RE = re.compile(r"^\d+\.\d{2}$")
 
 
-def _parse_strict_money_string(value: Any) -> Decimal:
+def _strict_money(value: Any) -> Decimal:
     if not isinstance(value, str) or not _MONEY_2DP_RE.fullmatch(value):
-        raise ValueError(
-            f"Monetary field in API response must be a string with 2 decimal places, got: {value!r}"
-        )
+        raise ValueError(f"Expected monetary string with 2 decimal places, got: {value!r}")
     return Decimal(value)
 
 
-ContractMoney = Annotated[Decimal, BeforeValidator(_parse_strict_money_string)]
+ContractMoney = Annotated[Decimal, BeforeValidator(_strict_money)]
 CurrencyLiteral = Literal["RUB", "USD", "EUR"]
 RoleLiteral = Literal["USER", "ADMIN"]
 AccountStatusLiteral = Literal["ACTIVE", "FROZEN"]

@@ -10,7 +10,7 @@ from app.core.exceptions import AuthenticationError, PermissionDeniedError
 from app.core.security import decode_token
 from app.db.models import User, UserRole
 from app.db.session import get_db_session
-from app.schemas.common import reject_nul_bytes
+from app.schemas import reject_nul_bytes
 
 bearer_scheme = HTTPBearer(auto_error=False)
 

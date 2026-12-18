@@ -16,7 +16,7 @@ from app.db.models import (
     User,
     UserRole,
 )
-from app.schemas.accounts import (
+from app.schemas import (
     AccountCreateRequest,
     AccountResponse,
     DepositRequest,

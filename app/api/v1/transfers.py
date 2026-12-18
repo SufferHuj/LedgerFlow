@@ -3,8 +3,7 @@ import uuid
 from fastapi import APIRouter, Response, status
 
 from app.api.deps import CurrentUserDep, DbSessionDep, RequiredIdempotencyKeyDep
-from app.schemas.common import ErrorResponse
-from app.schemas.transfers import TransferCreateRequest, TransferResponse
+from app.schemas import ErrorResponse, TransferCreateRequest, TransferResponse
 from app.services import transfer_service
 
 router = APIRouter(prefix="/transfers", tags=["Transfers"])

@@ -1,9 +1,9 @@
 import httpx
 import pytest
 
-from framework.utils.curl import build_masked_curl
-from framework.utils.masking import (
+from framework.masking import (
     MASK_PLACEHOLDER,
+    build_masked_curl,
     mask_data,
     mask_headers,
     mask_json_text,
@@ -11,7 +11,7 @@ from framework.utils.masking import (
     mask_url,
 )
 
-FAKE_JWT = (
+SAMPLE_JWT = (
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
     "eyJzdWIiOiIxMjM0NTY3ODkwIiwicm9sZSI6IlVTRVIifQ."
     "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
@@ -19,122 +19,83 @@ FAKE_JWT = (
 
 
 @pytest.mark.unit
-def test_mask_data_recursively_redacts_secrets_and_preserves_safe_fields() -> None:
+def test_mask_data_nested_secrets_and_lists() -> None:
     payload = {
-        "email": "alice@ledgerflow.test",
+        "email": "alice@ledgerflow.io",
         "password": "SuperSecretPassword!42",
+        "passwords": ["raw_pass_1", "raw_pass_2"],
         "tokens": {
-            "access_token": FAKE_JWT,
-            "refresh_token": "refresh-raw-secret-value",
+            "access_token": SAMPLE_JWT,
+            "refresh_token": "refresh-raw-secret",
             "token_type": "bearer",
         },
-        "nested_list": [
+        "nested": [
             {"api_key": "sk_live_99999", "amount": "250.00"},
-            f"Authorization: Bearer {FAKE_JWT}",
+            f"Authorization: Bearer {SAMPLE_JWT}",
+            {"tokens": ["opaque_non_jwt", {"access_token": "nested_tok", "token_type": "bearer"}]},
         ],
     }
 
-    sanitized = mask_data(payload)
-
-    assert sanitized["email"] == "alice@ledgerflow.test"
-    assert sanitized["password"] == MASK_PLACEHOLDER
-    assert sanitized["tokens"]["access_token"] == MASK_PLACEHOLDER
-    assert sanitized["tokens"]["refresh_token"] == MASK_PLACEHOLDER
-    assert sanitized["tokens"]["token_type"] == "bearer"
-    assert sanitized["nested_list"][0]["api_key"] == MASK_PLACEHOLDER
-    assert sanitized["nested_list"][0]["amount"] == "250.00"
-    assert FAKE_JWT not in sanitized["nested_list"][1]
-    assert MASK_PLACEHOLDER in sanitized["nested_list"][1]
-
-
-@pytest.mark.unit
-def test_mask_headers_and_url_redact_auth_cookies_and_query_tokens() -> None:
-    headers = {
-        "Authorization": f"Bearer {FAKE_JWT}",
-        "Cookie": "session_id=topsecretcookie",
-        "Set-Cookie": "refresh= rawcookievalue; HttpOnly",
-        "X-Request-Id": "req-101",
+    out = mask_data(payload)
+    assert out["email"] == "alice@ledgerflow.io"
+    assert out["password"] == MASK_PLACEHOLDER
+    assert out["passwords"] == [MASK_PLACEHOLDER, MASK_PLACEHOLDER]
+    assert out["tokens"] == {
+        "access_token": MASK_PLACEHOLDER,
+        "refresh_token": MASK_PLACEHOLDER,
+        "token_type": "bearer",
     }
-    masked_hdrs = mask_headers(headers)
-
-    assert masked_hdrs["Authorization"] == MASK_PLACEHOLDER
-    assert masked_hdrs["Cookie"] == MASK_PLACEHOLDER
-    assert masked_hdrs["Set-Cookie"] == MASK_PLACEHOLDER
-    assert masked_hdrs["X-Request-Id"] == "req-101"
-
-    dirty_url = (
-        f"ws://user:dbpass123@127.0.0.1:8000/api/v1/ws/accounts/123?token={FAKE_JWT}&mode=live"
-    )
-    clean_url = mask_url(dirty_url)
-    assert "dbpass123" not in clean_url
-    assert FAKE_JWT not in clean_url
-    assert "mode=live" in clean_url
+    assert out["nested"][0] == {"api_key": MASK_PLACEHOLDER, "amount": "250.00"}
+    assert SAMPLE_JWT not in out["nested"][1]
+    assert out["nested"][2]["tokens"] == [
+        MASK_PLACEHOLDER,
+        {"access_token": MASK_PLACEHOLDER, "token_type": "bearer"},
+    ]
 
 
 @pytest.mark.unit
-def test_mask_string_and_json_text_with_extra_secrets() -> None:
-    custom_secret = "CustomAdminBootstrapSecret99"
-    raw_exc_text = (
-        f"Connection failed for Bearer {FAKE_JWT} with custom={custom_secret} "
-        'and "password": "PlainTextLoginPass"'
+def test_mask_headers_urls_and_edge_strings() -> None:
+    hdrs = mask_headers(
+        {
+            "Authorization": f"Bearer {SAMPLE_JWT}",
+            "Cookie": "session_id=topsecret",
+            "Set-Cookie": "refresh=rawcookie; HttpOnly",
+            "X-Request-Id": "req-101",
+        }
     )
-    sanitized = mask_string(raw_exc_text, extra_secrets=[custom_secret])
+    assert hdrs["Authorization"] == MASK_PLACEHOLDER
+    assert hdrs["Cookie"] == MASK_PLACEHOLDER
+    assert hdrs["Set-Cookie"] == MASK_PLACEHOLDER
+    assert hdrs["X-Request-Id"] == "req-101"
 
-    assert FAKE_JWT not in sanitized
-    assert custom_secret not in sanitized
-    assert "PlainTextLoginPass" not in sanitized
+    url = mask_url(f"ws://user:dbpass123@127.0.0.1:8000/ws?token={SAMPLE_JWT}&mode=live")
+    assert "dbpass123" not in url and SAMPLE_JWT not in url and "mode=live" in url
 
-    raw_json = '{"access_token": "abc.def.ghi", "balance": "500.00"}'
-    masked_json = mask_json_text(raw_json)
-    assert "abc.def.ghi" not in masked_json
-    assert '"500.00"' in masked_json
+    jwt_hyphen = SAMPLE_JWT[:-1] + "-"
+    raw_log = f"token {jwt_hyphen} failed; password=PlainDsnPassword99 custom=CustomSecret99"
+    clean_log = mask_string(raw_log, extra_secrets=["CustomSecret99"])
+    assert jwt_hyphen not in clean_log
+    assert "PlainDsnPassword99" not in clean_log
+    assert "CustomSecret99" not in clean_log
+
+    masked_json = mask_json_text('{"access_token": "abc.def.ghi", "balance": "500.00"}')
+    assert "abc.def.ghi" not in masked_json and '"500.00"' in masked_json
 
 
 @pytest.mark.unit
-def test_build_masked_curl_never_leaks_credentials() -> None:
-    request = httpx.Request(
-        method="POST",
-        url="http://127.0.0.1:8000/api/v1/auth/login?api_key=leak123",
+def test_build_masked_curl_redacts_all_credentials() -> None:
+    req = httpx.Request(
+        "POST",
+        "http://127.0.0.1:8000/api/v1/auth/login?api_key=leak123",
         headers={
-            "Authorization": f"Bearer {FAKE_JWT}",
+            "Authorization": f"Bearer {SAMPLE_JWT}",
             "Cookie": "sid=secret_cookie_val",
             "Idempotency-Key": "idem-key-001",
         },
-        json={"email": "user@ledgerflow.test", "password": "MyRawPassword!1"},
+        json={"email": "user@ledgerflow.io", "password": "MyRawPassword!1"},
     )
+    cmd = build_masked_curl(req)
 
-    curl_cmd = build_masked_curl(request)
-
-    assert "curl -X POST" in curl_cmd
-    assert "idem-key-001" in curl_cmd
-    assert "user@ledgerflow.test" in curl_cmd
-    assert FAKE_JWT not in curl_cmd
-    assert "secret_cookie_val" not in curl_cmd
-    assert "MyRawPassword!1" not in curl_cmd
-    assert "leak123" not in curl_cmd
-
-
-@pytest.mark.unit
-def test_masking_handles_jwt_ending_with_hyphen_sensitive_lists_and_unquoted_kv() -> None:
-    jwt_ending_hyphen = (
-        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
-        "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
-        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5-"
-    )
-    text = f"Auth failed for token {jwt_ending_hyphen} and password=PlainDsnPassword99 in log"
-    masked_text = mask_string(text)
-    assert jwt_ending_hyphen not in masked_text
-    assert "PlainDsnPassword99" not in masked_text
-
-    payload = {
-        "passwords": ["raw_pass_1", "raw_pass_2"],
-        "tokens": [
-            "opaque_non_jwt_token",
-            {"access_token": "nested_tok", "token_type": "bearer"},
-        ],
-    }
-    sanitized = mask_data(payload)
-    assert sanitized["passwords"] == [MASK_PLACEHOLDER, MASK_PLACEHOLDER]
-    assert sanitized["tokens"][0] == MASK_PLACEHOLDER
-    assert sanitized["tokens"][1]["access_token"] == MASK_PLACEHOLDER
-    assert sanitized["tokens"][1]["token_type"] == "bearer"
+    assert "curl -X POST" in cmd and "idem-key-001" in cmd and "user@ledgerflow.io" in cmd
+    for secret in (SAMPLE_JWT, "secret_cookie_val", "MyRawPassword!1", "leak123"):
+        assert secret not in cmd

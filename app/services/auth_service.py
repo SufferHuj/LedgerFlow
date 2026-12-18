@@ -15,7 +15,7 @@ from app.core.security import (
     verify_password,
 )
 from app.db.models import RefreshTokenRecord, User, UserRole
-from app.schemas.auth import LoginRequest, RegisterRequest, TokenPairResponse
+from app.schemas import LoginRequest, RegisterRequest, TokenPairResponse
 
 
 async def _mint_and_persist_token_pair(session: AsyncSession, user: User) -> TokenPairResponse:

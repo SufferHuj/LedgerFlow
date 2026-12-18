@@ -3,58 +3,31 @@ from decimal import Decimal
 
 import pytest
 
-from framework.clients.accounts_client import AccountsClient
-from framework.db.assertions import LedgerVerifier
-from framework.utils.seed import SeededDataGenerator
-from tests.conftest import UserActorFactory
+from framework.db import LedgerVerifier
+from framework.seed import SeededDataGenerator
+from tests.conftest import UserFactory
 
 
 @pytest.mark.concurrency
-async def test_concurrent_deposits_prevent_lost_updates_and_enforce_idempotency(
-    accounts_client: AccountsClient,
+async def test_parallel_deposits_no_lost_updates_and_idempotent(
     ledger_verifier: LedgerVerifier,
-    user_factory: UserActorFactory,
-    data_generator: SeededDataGenerator,
+    user_factory: UserFactory,
+    data_gen: SeededDataGenerator,
 ) -> None:
-    """Verifies SELECT ... FOR UPDATE and pg_advisory_xact_lock on concurrent deposits:
-    - 20 simultaneous distinct deposits of 50.00 USD yield exact 1000.00 USD (zero lost updates);
-    - 15 simultaneous deposits with the same Idempotency-Key credit 75.00 USD exactly once.
-    """
-    actor = await user_factory("conc_dep")
-    account = await accounts_client.create_account(
-        access_token=actor.access_token,
-        currency="USD",
-    )
+    actor = await user_factory("cdep")
+    acc = await actor.open_account("USD")
 
-    distinct_keys = [data_generator.idempotency_key(f"cdep-{i}") for i in range(20)]
     await asyncio.gather(
         *(
-            accounts_client.deposit(
-                access_token=actor.access_token,
-                account_id=account.id,
-                amount=Decimal("50.00"),
-                idempotency_key=k,
-            )
-            for k in distinct_keys
+            actor.api.deposit(acc.id, "50.00", idempotency_key=data_gen.idempotency_key(f"d-{i}"))
+            for i in range(20)
         )
     )
-    assert await ledger_verifier.assert_account_ledger_invariant(account.id) == Decimal("1000.00")
+    assert await ledger_verifier.assert_ledger_invariant(acc.id) == Decimal("1000.00")
 
-    shared_dep_key = data_generator.idempotency_key("cdep-same")
-    same_key_results = await asyncio.gather(
-        *(
-            accounts_client.deposit(
-                access_token=actor.access_token,
-                account_id=account.id,
-                amount=Decimal("75.00"),
-                idempotency_key=shared_dep_key,
-            )
-            for _ in range(15)
-        )
+    shared = data_gen.idempotency_key("d-same")
+    same_res = await asyncio.gather(
+        *(actor.api.deposit(acc.id, "75.00", idempotency_key=shared) for _ in range(15))
     )
-
-    replayed_count = sum(
-        1 for _, resp in same_key_results if resp.headers.get("X-Idempotent-Replayed") == "true"
-    )
-    assert replayed_count == 14
-    assert await ledger_verifier.assert_account_ledger_invariant(account.id) == Decimal("1075.00")
+    assert sum(1 for _, r in same_res if r.headers.get("X-Idempotent-Replayed") == "true") == 14
+    assert await ledger_verifier.assert_ledger_invariant(acc.id) == Decimal("1075.00")

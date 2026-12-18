@@ -32,7 +32,7 @@ repos:
 
       - id: mypy
         name: Mypy type check
-        entry: python -m mypy app framework tests loadtests alembic
+        entry: python -m mypy app framework tests loadtests alembic scripts
         language: system
         pass_filenames: false
         types: [python]

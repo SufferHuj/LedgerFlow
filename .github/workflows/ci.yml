@@ -24,11 +24,8 @@ jobs:
     name: Lint, Mypy & Offline Unit Tests
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v7
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: "pip"
@@ -40,45 +37,21 @@ jobs:
           python -m pip install -r requirements-dev.lock
           python -m pip install --no-deps -e .
 
-      - name: Run Ruff linter & formatter check
+      - name: Lint & type-check
         run: |
-          python -m ruff check app framework tests loadtests alembic
-          python -m ruff format --check app framework tests loadtests alembic
+          python -m ruff check app framework tests loadtests alembic scripts
+          python -m ruff format --check app framework tests loadtests alembic scripts
+          python -m mypy app framework tests loadtests alembic scripts
 
-      - name: Run Mypy type checker
-        run: python -m mypy app framework tests loadtests alembic
-
-      - name: Run offline framework unit tests (respx + coverage)
+      - name: Offline framework unit tests
         run: |
-          python -m pytest tests/unit \
-            -v \
-            --seed=20261218 \
-            --cov=framework \
-            --cov-report=term-missing \
-            --alluredir=allure-results-unit
+          python -m pytest tests/unit -v --seed=20261218 \
+            --cov=framework --cov-report=term-missing --alluredir=allure-results-unit
 
-      - name: Audit unit Allure artifacts for secret leaks
+      - name: Audit unit Allure artifacts
         id: unit_secret_audit
         if: always()
-        run: |
-          python - <<'PY'
-          import pathlib
-          import re
-
-          files = list(pathlib.Path("allure-results-unit").glob("*"))
-          assert files, "No unit Allure files produced"
-          jwt_re = re.compile(
-              r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?![A-Za-z0-9_-])"
-          )
-          leaks = [
-              f.name
-              for f in files
-              if jwt_re.search(f.read_text(encoding="utf-8", errors="ignore"))
-              or "QaPass!" in f.read_text(encoding="utf-8", errors="ignore")
-          ]
-          assert not leaks, f"Detected unmasked secrets in unit Allure files: {leaks}"
-          print(f"Audited {len(files)} unit Allure files: 0 secret leaks.")
-          PY
+        run: python scripts/audit_allure.py allure-results-unit
 
       - name: Upload unit Allure results
         if: always() && steps.unit_secret_audit.outcome == 'success'
@@ -119,11 +92,8 @@ jobs:
       TEST_WS_BASE_URL: ws://127.0.0.1:8000
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v7
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: "pip"
@@ -135,14 +105,14 @@ jobs:
           python -m pip install -r requirements-dev.lock
           python -m pip install --no-deps -e .
 
-      - name: Verify Alembic migrations (upgrade -> downgrade -> upgrade -> drift check)
+      - name: Verify Alembic migrations
         run: |
           python -m alembic upgrade head
           python -m alembic downgrade base
           python -m alembic upgrade head
           python -m alembic check
 
-      - name: Resolve and validate numeric test seed
+      - name: Resolve numeric test seed
         id: seed
         env:
           INPUT_SEED: ${{ inputs.seed }}
@@ -158,7 +128,7 @@ jobs:
           fi
           echo "value=${RESOLVED_SEED}" >> "$GITHUB_OUTPUT"
 
-      - name: Start LedgerFlow FastAPI service
+      - name: Start LedgerFlow API
         run: |
           python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 > uvicorn.log 2>&1 &
           for i in $(seq 1 30); do
@@ -168,153 +138,44 @@ jobs:
             fi
             sleep 1
           done
-          echo "LedgerFlow API failed to start within 30s"
           cat uvicorn.log
           exit 1
 
-      - name: Verify parallel multi-worker isolation (pytest-xdist -n 2)
+      - name: Verify xdist isolation (-n 2)
         env:
           RUN_SEED: ${{ steps.seed.outputs.value }}
         run: |
-          python -m pytest tests/unit tests/db tests/api \
-            -n 2 \
-            -q \
-            --seed="${RUN_SEED}" \
-            --cov=framework \
-            -o addopts="-ra --strict-markers"
+          python -m pytest tests/unit tests/db tests/api -n 2 -q \
+            --seed="${RUN_SEED}" --cov=framework -o addopts="-ra --strict-markers"
 
-      - name: Run integration & contract layers with framework coverage & Allure export
+      - name: Run integration, concurrency, E2E & contract suite
         env:
           RUN_SEED: ${{ steps.seed.outputs.value }}
         run: |
-          python -m pytest tests/db tests/api tests/concurrency tests/e2e tests/contract \
-            -v \
-            --seed="${RUN_SEED}" \
-            --cov=framework \
-            --cov-append \
-            --cov-report=term-missing \
-            --cov-report=xml:coverage.xml \
-            --cov-fail-under=85 \
-            --junitxml=junit-integration.xml \
-            --alluredir=allure-results-integration
+          python -m pytest tests/db tests/api tests/concurrency tests/e2e tests/contract -v \
+            --seed="${RUN_SEED}" --cov=framework --cov-append \
+            --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=85 \
+            --junitxml=junit-integration.xml --alluredir=allure-results-integration
 
-      - name: Run headless Locust load smoke & global PostgreSQL ledger reconciliation
+      - name: Locust load smoke & PostgreSQL reconciliation
         env:
           LOCUST_MAX_FAIL_RATIO: "0.01"
           LOCUST_MAX_P95_MS: "800.0"
         run: |
-          python -m locust -f loadtests/locustfile.py \
-            --headless \
-            -u 15 \
-            -r 5 \
-            -t 12s \
-            --host http://127.0.0.1:8000 \
-            --csv=locust-ci \
-            --only-summary
+          python -m locust -f loadtests/locustfile.py --headless -u 15 -r 5 -t 12s \
+            --host http://127.0.0.1:8000 --csv=locust-ci --only-summary
           python -m loadtests.reconcile
 
-      - name: Audit integration Allure artifacts for secret leaks
+      - name: Audit integration Allure artifacts
         id: secret_audit
         if: always()
-        run: |
-          python - <<'PY'
-          import os
-          import pathlib
-          import re
+        run: python scripts/audit_allure.py allure-results-integration --secret-env BOOTSTRAP_ADMIN_PASSWORD
 
-          results_dir = pathlib.Path("allure-results-integration")
-          if not results_dir.exists():
-              print("No integration Allure directory generated (prior step failed before pytest).")
-              raise SystemExit(1)
-          files = list(results_dir.glob("*"))
-          assert files, "No Allure files produced"
-
-          jwt_re = re.compile(
-              r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?![A-Za-z0-9_-])"
-          )
-          admin_pwd = os.environ["BOOTSTRAP_ADMIN_PASSWORD"]
-          leaks = []
-          for file_path in files:
-              text = file_path.read_text(encoding="utf-8", errors="ignore")
-              if jwt_re.search(text) or "QaPass!" in text or admin_pwd in text:
-                  leaks.append(file_path.name)
-
-          assert not leaks, f"Detected unmasked secrets in Allure files: {leaks}"
-          print(f"Audited {len(files)} Allure files: 0 secret leaks.")
-          PY
-
-      - name: Publish run summary to GITHUB_STEP_SUMMARY
+      - name: Publish run summary
         if: always()
         env:
           RUN_SEED: ${{ steps.seed.outputs.value }}
-        run: |
-          python - <<'PY'
-          import csv
-          import os
-          import pathlib
-          import xml.etree.ElementTree as ET
-
-          seed = os.environ.get("RUN_SEED", "unknown")
-          summary_path = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
-          junit_file = pathlib.Path("junit-integration.xml")
-          cov_file = pathlib.Path("coverage.xml")
-          locust_csv = pathlib.Path("locust-ci_stats.csv")
-
-          lines = [
-              "## LedgerFlow Async QA & Load Summary",
-              "",
-              f"- **Seed:** `{seed}` (reproduce locally: `pytest --seed={seed}`)",
-              "- **Stack:** Python 3.13 · FastAPI · PostgreSQL 16 · Alembic · httpx · Schemathesis · Locust",
-              "",
-          ]
-
-          cov_str = "n/a"
-          if cov_file.exists():
-              cov_root = ET.parse(cov_file).getroot()
-              line_rate = float(cov_root.attrib.get("line-rate", "0.0")) * 100.0
-              cov_str = f"{line_rate:.1f}%"
-
-          locust_str = "n/a"
-          if locust_csv.exists():
-              with locust_csv.open(encoding="utf-8") as fh:
-                  for row in csv.DictReader(fh):
-                      if row.get("Name") == "Aggregated":
-                          reqs = row.get("Request Count", "0")
-                          fails = row.get("Failure Count", "0")
-                          rps = float(row.get("Requests/s", "0") or 0.0)
-                          p95 = row.get("95%", "n/a")
-                          locust_str = f"{reqs} reqs · {fails} fails · {rps:.1f} RPS · p95={p95} ms"
-
-          if junit_file.exists():
-              tree = ET.parse(junit_file)
-              suite = tree.getroot()
-              suites = list(suite.findall("testsuite")) if suite.tag == "testsuites" else [suite]
-
-              total_tests = sum(int(s.attrib.get("tests", "0")) for s in suites)
-              failures = sum(int(s.attrib.get("failures", "0")) for s in suites)
-              errors = sum(int(s.attrib.get("errors", "0")) for s in suites)
-              skipped = sum(int(s.attrib.get("skipped", "0")) for s in suites)
-              duration = sum(float(s.attrib.get("time", "0")) for s in suites)
-              passed = total_tests - failures - errors - skipped
-
-              lines.extend(
-                  [
-                      "| Metric | Value |",
-                      "| :--- | :--- |",
-                      f"| Total Test Cases | `{total_tests}` |",
-                      f"| Passed | `{passed}` |",
-                      f"| Failures / Errors | `{failures + errors}` |",
-                      f"| Framework Coverage | `{cov_str}` |",
-                      f"| Locust Load Smoke | `{locust_str}` |",
-                      f"| Suite Duration | `{duration:.2f}s` |",
-                  ]
-              )
-          else:
-              lines.append("_JUnit XML report was not generated._")
-
-          with summary_path.open("a", encoding="utf-8") as fh:
-              fh.write("\n".join(lines) + "\n")
-          PY
+        run: python scripts/ci_summary.py summary
 
       - name: Upload integration Allure results
         if: always() && steps.secret_audit.outcome == 'success'
@@ -340,90 +201,42 @@ jobs:
       id-token: write
 
     steps:
-      - name: Configure GitHub Pages
-        id: pages
+      - uses: actions/checkout@v7
+      - id: pages
         uses: actions/configure-pages@v6
 
-      - name: Download unit Allure results
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
           name: allure-results-unit
           path: allure-results
 
-      - name: Download integration Allure results
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
           name: allure-results-integration
           path: allure-results
 
-      - name: Final pre-publish secret hygiene gate
-        run: |
-          python - <<'PY'
-          import pathlib
-          import re
+      - name: Final pre-publish secret gate
+        env:
+          BOOTSTRAP_ADMIN_PASSWORD: CiAdminTempPassword!42
+        run: python3 scripts/audit_allure.py allure-results --secret-env BOOTSTRAP_ADMIN_PASSWORD
 
-          files = [p for p in pathlib.Path("allure-results").rglob("*") if p.is_file()]
-          assert files, "No merged Allure files found"
-          jwt_re = re.compile(
-              r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?![A-Za-z0-9_-])"
-          )
-          leaks = [
-              f.name
-              for f in files
-              for txt in [f.read_text(encoding="utf-8", errors="ignore")]
-              if jwt_re.search(txt) or "QaPass!" in txt or "CiAdminTempPassword!42" in txt
-          ]
-          assert not leaks, f"Blocked Pages build: secret detected in {leaks}"
-          print(f"Pre-publish gate passed on {len(files)} files.")
-          PY
-
-      - name: Restore Allure trend history from live GitHub Pages
+      - name: Restore Allure trend history
         env:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           mkdir -p allure-results/history
-          for file in history.json history-trend.json duration-trend.json retry-trend.json categories-trend.json; do
-            if curl -fsSL "${PAGES_BASE_URL}/history/${file}" -o "allure-results/history/${file}" 2>/dev/null; then
-              echo "Restored history/${file}"
-            else
-              rm -f "allure-results/history/${file}"
-            fi
+          for f in history.json history-trend.json duration-trend.json retry-trend.json categories-trend.json; do
+            curl -fsSL "${PAGES_BASE_URL}/history/${f}" -o "allure-results/history/${f}" 2>/dev/null || rm -f "allure-results/history/${f}"
           done
 
-      - name: Write Allure environment & executor metadata
+      - name: Write Allure metadata
         env:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           RUN_NUM: ${{ github.run_number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          cat <<EOF > allure-results/environment.properties
-          Service=LedgerFlow FastAPI (Async)
-          Database=PostgreSQL 16 (Alembic + asyncpg + SQLAlchemy 2.0)
-          Python=3.13
-          HTTP_Client=httpx.AsyncClient + respx
-          Contract_And_Load=Schemathesis (OpenAPI 3.1) + Locust
-          EOF
+        run: python3 scripts/ci_summary.py allure-meta allure-results
 
-          python - <<'PY'
-          import json
-          import os
-          import pathlib
-
-          executor = {
-              "name": "GitHub Actions",
-              "type": "github",
-              "buildOrder": int(os.environ["RUN_NUM"]),
-              "buildName": f"CI #{os.environ['RUN_NUM']}",
-              "buildUrl": os.environ["RUN_URL"],
-              "reportUrl": f"{os.environ['PAGES_BASE_URL']}/",
-          }
-          pathlib.Path("allure-results/executor.json").write_text(
-              json.dumps(executor, indent=2),
-              encoding="utf-8",
-          )
-          PY
-
-      - name: Install Allure CLI (SHA-256 verified) & build HTML report
+      - name: Build Allure HTML (SHA-256 verified CLI)
         run: |
           ALLURE_VERSION="2.32.0"
           ALLURE_SHA256="cdfa978b3eab9cf9f52489ea9284e431d8b0d2d859bcd56a791c320e803ce65c"
@@ -432,8 +245,7 @@ jobs:
           tar -xzf allure.tgz
           ./allure-${ALLURE_VERSION}/bin/allure generate allure-results --clean -o allure-report
 
-      - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: allure-report
 
@@ -448,8 +260,6 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
     steps:
-      - name: Deploy Allure Report to GitHub Pages
-        id: deployment
+      - id: deployment
         uses: actions/deploy-pages@v5

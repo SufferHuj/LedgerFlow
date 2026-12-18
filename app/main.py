@@ -9,7 +9,7 @@ from app.api.v1 import accounts, auth, health, transfers, ws
 from app.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.db.session import AsyncSessionLocal, engine
-from app.schemas.common import ErrorResponse
+from app.schemas import ErrorResponse
 from app.services.auth_service import ensure_bootstrap_admin
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")

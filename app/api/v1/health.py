@@ -5,7 +5,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.deps import DbSessionDep
 from app.config import get_settings
 from app.core.exceptions import ServiceUnavailableError
-from app.schemas.common import ErrorResponse, HealthResponse
+from app.schemas import ErrorResponse, HealthResponse
 
 router = APIRouter(tags=["Health"])
 

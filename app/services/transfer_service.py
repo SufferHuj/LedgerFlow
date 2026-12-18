@@ -23,7 +23,7 @@ from app.db.models import (
     User,
     UserRole,
 )
-from app.schemas.transfers import TransferCreateRequest, TransferResponse
+from app.schemas import TransferCreateRequest, TransferResponse
 from app.services.idempotency import (
     acquire_idempotency_slot,
     compute_request_hash,

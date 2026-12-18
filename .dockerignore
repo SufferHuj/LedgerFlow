@@ -12,5 +12,6 @@ allure-report
 tests
 framework
 loadtests
+scripts
 .env
 .env.*
