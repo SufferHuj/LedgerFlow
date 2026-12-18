@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import httpx
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -54,6 +55,8 @@ def pytest_configure(config: pytest.Config) -> None:
     worker_id = os.environ.get("PYTEST_XDIST_WORKER", "master")
     config.stash[_SEED_STASH_KEY] = base_seed
     config.stash[_WORKER_STASH_KEY] = worker_id
+    if hasattr(config.option, "hypothesis_seed") and config.option.hypothesis_seed is None:
+        config.option.hypothesis_seed = str(compute_worker_seed(base_seed, worker_id))
 
 
 def pytest_report_header(config: pytest.Config) -> str:
@@ -94,7 +97,9 @@ async def db_engine(test_settings: TestSettings) -> AsyncGenerator[AsyncEngine]:
         max_overflow=10,
         pool_pre_ping=True,
     )
+    # Serialize DDL schema initialization across parallel pytest-xdist workers
     async with engine.begin() as conn:
+        await conn.execute(text("SELECT pg_advisory_xact_lock(842910421)"))
         await conn.run_sync(Base.metadata.create_all)
     yield engine
     await engine.dispose()
@@ -176,10 +181,14 @@ def transfers_client(requester: AsyncRequester) -> TransfersClient:
 @pytest.fixture(scope="session")
 def user_factory(
     auth_client: AuthClient,
+    requester: AsyncRequester,
+    ws_client: AsyncWSClient,
     data_generator: SeededDataGenerator,
 ) -> UserActorFactory:
     async def _create_actor(prefix: str = "user") -> AuthenticatedActor:
         creds = make_user_credentials(data_generator, prefix=prefix)
+        requester.register_secret(creds.password)
+        ws_client.register_secret(creds.password)
         user = await auth_client.register(
             email=creds.email,
             password=creds.password,

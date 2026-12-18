@@ -43,7 +43,7 @@ async def login(payload: LoginRequest, session: DbSessionDep) -> TokenPairRespon
     "/refresh",
     response_model=TokenPairResponse,
     responses={
-        401: {"model": ErrorResponse, "description": "Invalid or expired refresh token"},
+        401: {"model": ErrorResponse, "description": "Invalid, expired, or reused refresh token"},
         403: {"model": ErrorResponse, "description": "User deactivated"},
     },
 )
@@ -52,6 +52,20 @@ async def refresh_tokens(
     session: DbSessionDep,
 ) -> TokenPairResponse:
     return await auth_service.refresh_user_tokens(session, payload.refresh_token)
+
+
+@router.post(
+    "/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        401: {"model": ErrorResponse, "description": "Invalid or already revoked refresh token"},
+    },
+)
+async def logout(
+    payload: RefreshTokenRequest,
+    session: DbSessionDep,
+) -> None:
+    await auth_service.revoke_refresh_token(session, payload.refresh_token)
 
 
 @router.get(

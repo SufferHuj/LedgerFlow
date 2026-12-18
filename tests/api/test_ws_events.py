@@ -150,3 +150,26 @@ async def test_websocket_enforces_auth_and_rbac_with_policy_violation_1008(
     ) as admin_stream:
         sub = WsSubscribedEventContract.model_validate(await admin_stream.next_event())
         assert sub.account_id == account.id
+
+    # 5. Query-string ?token= is explicitly rejected with 1008 to prevent URL credential leaks
+    with pytest.raises(ConnectionClosed) as query_tok_exc:
+        async with ws_client.connect_account(
+            account.id,
+            access_token=None,
+            query_token=owner.access_token,
+        ) as stream:
+            await stream.next_event()
+    assert query_tok_exc.value.rcvd is not None
+    assert query_tok_exc.value.rcvd.code == 1008
+
+    # 6. Oversized incoming text frames (> 1024 chars) are closed with 1009 Message Too Big
+    with pytest.raises(ConnectionClosed) as big_frame_exc:
+        async with ws_client.connect_account(
+            account.id,
+            access_token=owner.access_token,
+        ) as owner_stream:
+            await owner_stream.next_event()
+            await owner_stream.send_text("x" * 2048)
+            await owner_stream.next_event()
+    assert big_frame_exc.value.rcvd is not None
+    assert big_frame_exc.value.rcvd.code == 1009

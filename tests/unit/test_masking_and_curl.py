@@ -112,3 +112,29 @@ def test_build_masked_curl_never_leaks_credentials() -> None:
     assert "secret_cookie_val" not in curl_cmd
     assert "MyRawPassword!1" not in curl_cmd
     assert "leak123" not in curl_cmd
+
+
+@pytest.mark.unit
+def test_masking_handles_jwt_ending_with_hyphen_sensitive_lists_and_unquoted_kv() -> None:
+    jwt_ending_hyphen = (
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5-"
+    )
+    text = f"Auth failed for token {jwt_ending_hyphen} and password=PlainDsnPassword99 in log"
+    masked_text = mask_string(text)
+    assert jwt_ending_hyphen not in masked_text
+    assert "PlainDsnPassword99" not in masked_text
+
+    payload = {
+        "passwords": ["raw_pass_1", "raw_pass_2"],
+        "tokens": [
+            "opaque_non_jwt_token",
+            {"access_token": "nested_tok", "token_type": "bearer"},
+        ],
+    }
+    sanitized = mask_data(payload)
+    assert sanitized["passwords"] == [MASK_PLACEHOLDER, MASK_PLACEHOLDER]
+    assert sanitized["tokens"][0] == MASK_PLACEHOLDER
+    assert sanitized["tokens"][1]["access_token"] == MASK_PLACEHOLDER
+    assert sanitized["tokens"][1]["token_type"] == "bearer"

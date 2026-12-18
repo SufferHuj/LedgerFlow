@@ -109,7 +109,11 @@ class AsyncWSClient:
 
     def __init__(self, ws_base_url: str, *, extra_secrets: Iterable[str] = ()) -> None:
         self._ws_base_url = ws_base_url.rstrip("/")
-        self._extra_secrets = tuple(extra_secrets)
+        self._extra_secrets: set[str] = {s for s in extra_secrets if s}
+
+    def register_secret(self, secret: str) -> None:
+        if secret and len(secret) >= 4:
+            self._extra_secrets.add(secret)
 
     @asynccontextmanager
     async def connect_account(

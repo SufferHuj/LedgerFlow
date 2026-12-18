@@ -1,6 +1,10 @@
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+logger = logging.getLogger("ledgerflow.api")
 
 
 class AppError(Exception):
@@ -63,4 +67,14 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=exc.status_code,
             content={"code": f"http_{exc.status_code}", "detail": str(exc.detail)},
             headers=exc.headers,
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_exception(request: Request, exc: Exception) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", "unknown")
+        logger.exception("Unhandled server error [request_id=%s]: %s", request_id, type(exc))
+        return JSONResponse(
+            status_code=500,
+            content={"code": "internal_error", "detail": "Internal server error."},
+            headers={"X-Request-Id": str(request_id)},
         )

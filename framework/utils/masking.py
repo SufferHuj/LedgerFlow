@@ -22,15 +22,22 @@ _SENSITIVE_KEY_TOKENS: tuple[str, ...] = (
     "jwt",
 )
 
-_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b")
+# Use negative lookbehind/lookahead for Base64URL alphabet instead of \b so tokens ending
+# with '-' or '_' followed by whitespace/quotes are always matched.
+_JWT_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?![A-Za-z0-9_-])"
+)
 _BEARER_RE = re.compile(r"(?i)(\bBearer\s+)([^\s\"'&,;]+)")
 _BASIC_AUTH_RE = re.compile(r"(?i)(\bBasic\s+)([A-Za-z0-9+/=]{4,})")
 _URL_USERINFO_RE = re.compile(r"(://[^:/\s]+:)([^@/\s]+)(@)")
 _QUERY_SECRET_RE = re.compile(
     r"(?i)([?&](?:token|access_token|refresh_token|password|secret|api_key|apikey)=)([^&\s#'\"]+)"
 )
-_INLINE_KV_RE = re.compile(
+_INLINE_QUOTED_KV_RE = re.compile(
     r"(?i)([\"']?(?:password|passwd|access_token|refresh_token|token|secret|api_key|cookie|set-cookie|authorization)[\"']?\s*[:=]\s*[\"'])([^\"']+)([\"'])"
+)
+_INLINE_UNQUOTED_KV_RE = re.compile(
+    r"(?i)(\b(?:password|passwd|access_token|refresh_token|token|secret|api_key)=)([^\s\"'&,;]+)"
 )
 
 
@@ -50,7 +57,8 @@ def mask_string(value: str, extra_secrets: Iterable[str] = ()) -> str:
     masked = _BASIC_AUTH_RE.sub(rf"\1{MASK_PLACEHOLDER}", masked)
     masked = _URL_USERINFO_RE.sub(rf"\1{MASK_PLACEHOLDER}\3", masked)
     masked = _QUERY_SECRET_RE.sub(rf"\1{MASK_PLACEHOLDER}", masked)
-    masked = _INLINE_KV_RE.sub(rf"\1{MASK_PLACEHOLDER}\3", masked)
+    masked = _INLINE_QUOTED_KV_RE.sub(rf"\1{MASK_PLACEHOLDER}\3", masked)
+    masked = _INLINE_UNQUOTED_KV_RE.sub(rf"\1{MASK_PLACEHOLDER}", masked)
 
     for secret in extra_secrets:
         if secret and len(secret) >= 4 and secret in masked:
@@ -76,14 +84,42 @@ def mask_headers(
     return sanitized
 
 
+def _mask_sequence_under_sensitive_key(
+    items: Iterable[Any],
+    extra_secrets: Iterable[str],
+) -> list[Any]:
+    sanitized_items: list[Any] = []
+    for item in items:
+        if isinstance(item, Mapping):
+            sanitized_items.append(mask_data(item, extra_secrets=extra_secrets))
+        elif isinstance(item, list):
+            sanitized_items.append(_mask_sequence_under_sensitive_key(item, extra_secrets))
+        elif isinstance(item, tuple):
+            sanitized_items.append(tuple(_mask_sequence_under_sensitive_key(item, extra_secrets)))
+        else:
+            sanitized_items.append(MASK_PLACEHOLDER)
+    return sanitized_items
+
+
 def mask_data(data: Any, extra_secrets: Iterable[str] = ()) -> Any:
     if isinstance(data, Mapping):
         result: dict[str, Any] = {}
         for raw_key, val in data.items():
             key_str = str(raw_key)
-            if isinstance(val, (Mapping, list, tuple)):
+            sensitive = is_sensitive_key(key_str)
+            if isinstance(val, Mapping):
                 result[key_str] = mask_data(val, extra_secrets=extra_secrets)
-            elif is_sensitive_key(key_str):
+            elif isinstance(val, list):
+                if sensitive:
+                    result[key_str] = _mask_sequence_under_sensitive_key(val, extra_secrets)
+                else:
+                    result[key_str] = [mask_data(v, extra_secrets=extra_secrets) for v in val]
+            elif isinstance(val, tuple):
+                if sensitive:
+                    result[key_str] = tuple(_mask_sequence_under_sensitive_key(val, extra_secrets))
+                else:
+                    result[key_str] = tuple(mask_data(v, extra_secrets=extra_secrets) for v in val)
+            elif sensitive:
                 result[key_str] = MASK_PLACEHOLDER
             else:
                 result[key_str] = mask_data(val, extra_secrets=extra_secrets)

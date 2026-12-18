@@ -56,11 +56,15 @@ async def list_accounts(
     session: DbSessionDep,
     current_user: CurrentUserDep,
     owner_id: Annotated[uuid.UUID | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[AccountResponse]:
     accounts = await account_service.list_accounts(
         session,
         current_user=current_user,
         owner_id=owner_id,
+        limit=limit,
+        offset=offset,
     )
     return [AccountResponse.model_validate(acc) for acc in accounts]
 

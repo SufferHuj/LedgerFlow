@@ -8,9 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       seed:
-        description: "Optional deterministic pytest --seed override"
+        description: "Optional numeric pytest --seed override"
         required: false
         type: string
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -46,8 +49,31 @@ jobs:
       - name: Run offline framework unit tests (respx)
         run: python -m pytest tests/unit -v --seed=20261218 --alluredir=allure-results-unit
 
-      - name: Upload unit Allure results
+      - name: Audit unit Allure artifacts for secret leaks
+        id: unit_secret_audit
         if: always()
+        run: |
+          python - <<'PY'
+          import pathlib
+          import re
+
+          files = list(pathlib.Path("allure-results-unit").glob("*"))
+          assert files, "No unit Allure files produced"
+          jwt_re = re.compile(
+              r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?![A-Za-z0-9_-])"
+          )
+          leaks = [
+              f.name
+              for f in files
+              if jwt_re.search(f.read_text(encoding="utf-8", errors="ignore"))
+              or "QaPass!" in f.read_text(encoding="utf-8", errors="ignore")
+          ]
+          assert not leaks, f"Detected unmasked secrets in unit Allure files: {leaks}"
+          print(f"Audited {len(files)} unit Allure files: 0 secret leaks.")
+          PY
+
+      - name: Upload unit Allure results
+        if: always() && steps.unit_secret_audit.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: allure-results-unit
@@ -99,11 +125,17 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
-      - name: Resolve deterministic test seed
+      - name: Resolve and validate numeric test seed
         id: seed
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
         run: |
-          if [ -n "${{ inputs.seed }}" ]; then
-            RESOLVED_SEED="${{ inputs.seed }}"
+          if [ -n "${INPUT_SEED}" ]; then
+            if [[ ! "${INPUT_SEED}" =~ ^[0-9]{1,18}$ ]]; then
+              echo "::error::Invalid seed input: must contain only 1..18 digits."
+              exit 1
+            fi
+            RESOLVED_SEED="${INPUT_SEED}"
           else
             RESOLVED_SEED="${GITHUB_RUN_NUMBER}2026"
           fi
@@ -124,14 +156,17 @@ jobs:
           exit 1
 
       - name: Run DB, API, Concurrency, E2E and Schemathesis Contract tests
+        env:
+          RUN_SEED: ${{ steps.seed.outputs.value }}
         run: |
           python -m pytest tests/db tests/api tests/concurrency tests/e2e tests/contract \
             -v \
-            --seed="${{ steps.seed.outputs.value }}" \
+            --seed="${RUN_SEED}" \
             --junitxml=junit-integration.xml \
             --alluredir=allure-results-integration
 
-      - name: Audit Allure artifacts for secret leaks
+      - name: Audit integration Allure artifacts for secret leaks
+        id: secret_audit
         if: always()
         run: |
           python - <<'PY'
@@ -143,7 +178,9 @@ jobs:
           files = list(results_dir.glob("*"))
           assert files, "No Allure files produced"
 
-          jwt_re = re.compile(r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}")
+          jwt_re = re.compile(
+              r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?![A-Za-z0-9_-])"
+          )
           admin_pwd = os.environ["BOOTSTRAP_ADMIN_PASSWORD"]
           leaks = []
           for file_path in files:
@@ -157,13 +194,15 @@ jobs:
 
       - name: Publish run summary to GITHUB_STEP_SUMMARY
         if: always()
+        env:
+          RUN_SEED: ${{ steps.seed.outputs.value }}
         run: |
           python - <<'PY'
           import os
           import pathlib
           import xml.etree.ElementTree as ET
 
-          seed = "${{ steps.seed.outputs.value }}"
+          seed = os.environ.get("RUN_SEED", "unknown")
           summary_path = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
           junit_file = pathlib.Path("junit-integration.xml")
 
@@ -208,18 +247,23 @@ jobs:
           PY
 
       - name: Upload integration Allure results
-        if: always()
+        if: always() && steps.secret_audit.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: allure-results-integration
           path: allure-results-integration
-          if-no-files-found: warn
+          if-no-files-found: error
 
   build-allure-report:
     name: Build Allure HTML Report
     runs-on: ubuntu-latest
     needs: [quality-and-unit, async-integration-suite]
-    if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: >-
+      always()
+      && github.ref == 'refs/heads/main'
+      && github.event_name != 'pull_request'
+      && needs.quality-and-unit.result != 'cancelled'
+      && needs.async-integration-suite.result != 'cancelled'
     permissions:
       contents: read
       pages: write
@@ -238,17 +282,38 @@ jobs:
 
       - name: Download integration Allure results
         uses: actions/download-artifact@v8
-        continue-on-error: true
         with:
           name: allure-results-integration
           path: allure-results
 
+      - name: Final pre-publish secret hygiene gate
+        run: |
+          python - <<'PY'
+          import pathlib
+          import re
+
+          files = [p for p in pathlib.Path("allure-results").rglob("*") if p.is_file()]
+          assert files, "No merged Allure files found"
+          jwt_re = re.compile(
+              r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?![A-Za-z0-9_-])"
+          )
+          leaks = [
+              f.name
+              for f in files
+              for txt in [f.read_text(encoding="utf-8", errors="ignore")]
+              if jwt_re.search(txt) or "QaPass!" in txt or "CiAdminTempPassword!42" in txt
+          ]
+          assert not leaks, f"Blocked Pages build: secret detected in {leaks}"
+          print(f"Pre-publish gate passed on {len(files)} files.")
+          PY
+
       - name: Restore Allure trend history from live GitHub Pages
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           mkdir -p allure-results/history
-          BASE_URL="${{ steps.pages.outputs.base_url }}"
           for file in history.json history-trend.json duration-trend.json retry-trend.json categories-trend.json; do
-            if curl -fsSL "${BASE_URL}/history/${file}" -o "allure-results/history/${file}" 2>/dev/null; then
+            if curl -fsSL "${PAGES_BASE_URL}/history/${file}" -o "allure-results/history/${file}" 2>/dev/null; then
               echo "Restored history/${file}"
             else
               rm -f "allure-results/history/${file}"
@@ -256,6 +321,10 @@ jobs:
           done
 
       - name: Write Allure environment & executor metadata
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+          RUN_NUM: ${{ github.run_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           cat <<EOF > allure-results/environment.properties
           Service=LedgerFlow FastAPI (Async)
@@ -265,21 +334,31 @@ jobs:
           Contract_Testing=Schemathesis (OpenAPI 3.1)
           EOF
 
-          cat <<EOF > allure-results/executor.json
-          {
-            "name": "GitHub Actions",
-            "type": "github",
-            "buildOrder": ${{ github.run_number }},
-            "buildName": "CI #${{ github.run_number }}",
-            "buildUrl": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-            "reportUrl": "${{ steps.pages.outputs.base_url }}/"
-          }
-          EOF
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
 
-      - name: Install Allure CLI & build HTML report
+          executor = {
+              "name": "GitHub Actions",
+              "type": "github",
+              "buildOrder": int(os.environ["RUN_NUM"]),
+              "buildName": f"CI #{os.environ['RUN_NUM']}",
+              "buildUrl": os.environ["RUN_URL"],
+              "reportUrl": f"{os.environ['PAGES_BASE_URL']}/",
+          }
+          pathlib.Path("allure-results/executor.json").write_text(
+              json.dumps(executor, indent=2),
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Install Allure CLI (SHA-256 verified) & build HTML report
         run: |
           ALLURE_VERSION="2.32.0"
+          ALLURE_SHA256="cdfa978b3eab9cf9f52489ea9284e431d8b0d2d859bcd56a791c320e803ce65c"
           curl -fsSL "https://github.com/allure-framework/allure2/releases/download/${ALLURE_VERSION}/allure-${ALLURE_VERSION}.tgz" -o allure.tgz
+          echo "${ALLURE_SHA256}  allure.tgz" | sha256sum -c -
           tar -xzf allure.tgz
           ./allure-${ALLURE_VERSION}/bin/allure generate allure-results --clean -o allure-report
 

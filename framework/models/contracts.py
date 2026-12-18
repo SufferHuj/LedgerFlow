@@ -103,6 +103,7 @@ class WsDepositEventContract(BaseModel):
     currency: CurrencyLiteral
     amount: ContractMoney
     balance_after: ContractMoney
+    ledger_entry_id: int = Field(ge=1)
 
 
 class WsTransferEventContract(BaseModel):
@@ -113,6 +114,7 @@ class WsTransferEventContract(BaseModel):
     currency: CurrencyLiteral
     amount: ContractMoney
     balance_after: ContractMoney
+    ledger_entry_id: int = Field(ge=1)
 
 
 class WsStatusEventContract(BaseModel):

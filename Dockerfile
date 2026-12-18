@@ -6,11 +6,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /service
 
+# Install third-party dependencies in a cached layer independent of app/ code changes
 COPY pyproject.toml README.md ./
-COPY app ./app
-
-RUN pip install --upgrade pip \
+RUN mkdir -p app \
+    && touch app/__init__.py \
+    && pip install --upgrade pip \
     && pip install . \
+    && rm -rf app
+
+COPY app ./app
+RUN pip install --no-deps . \
     && useradd --create-home --shell /bin/bash appuser
 
 USER appuser

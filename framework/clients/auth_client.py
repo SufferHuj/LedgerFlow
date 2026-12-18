@@ -103,6 +103,27 @@ class AuthClient:
             expected_status=expected_status,
         )
 
+    async def logout(self, *, refresh_token: str) -> httpx.Response:
+        return await self._requester.request_raw(
+            "POST",
+            "/api/v1/auth/logout",
+            json_body={"refresh_token": refresh_token},
+            expected_status=204,
+        )
+
+    async def logout_raw(
+        self,
+        *,
+        refresh_token: str,
+        expected_status: int | Container[int] | None = None,
+    ) -> httpx.Response:
+        return await self._requester.request_raw(
+            "POST",
+            "/api/v1/auth/logout",
+            json_body={"refresh_token": refresh_token},
+            expected_status=expected_status,
+        )
+
     async def me(self, *, access_token: str) -> UserContract:
         return await self._requester.request_model(
             "GET",

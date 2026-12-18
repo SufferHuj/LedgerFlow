@@ -14,6 +14,7 @@ from app.db.models import IdempotencyRecord
 @dataclass(frozen=True, slots=True)
 class IdempotencyLookup:
     replayed: bool
+    status_code: int | None = None
     response_body: dict[str, Any] | None = None
 
 
@@ -57,7 +58,11 @@ async def acquire_idempotency_slot(
             code="idempotency_key_conflict",
         )
 
-    return IdempotencyLookup(replayed=True, response_body=existing.response_body)
+    return IdempotencyLookup(
+        replayed=True,
+        status_code=existing.status_code,
+        response_body=existing.response_body,
+    )
 
 
 def save_idempotency_record(

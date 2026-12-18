@@ -2,7 +2,10 @@ import uuid
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.db.models import Account
 from framework.clients.accounts_client import AccountsClient
 from framework.clients.transfers_client import TransfersClient
 from framework.factories.payloads import make_transfer_payload
@@ -221,3 +224,80 @@ async def test_transfer_negative_business_and_validation_rules(
     assert (
         ApiErrorContract.model_validate(missing_resp.json()).code == "destination_account_not_found"
     )
+
+    # 6. Idempotency hash distinguishes description=None vs description=""
+    desc_key = data_generator.idempotency_key("desc-null-vs-empty")
+    await transfers_client.create_transfer(
+        access_token=actor.access_token,
+        from_account_id=rub_1.id,
+        to_account_id=rub_2.id,
+        amount=Decimal("10.00"),
+        idempotency_key=desc_key,
+        description=None,
+    )
+    empty_desc_conflict = await transfers_client.create_transfer_raw(
+        access_token=actor.access_token,
+        payload=make_transfer_payload(
+            from_account_id=rub_1.id,
+            to_account_id=rub_2.id,
+            amount="10.00",
+            description="",
+        ),
+        idempotency_key=desc_key,
+        expected_status=409,
+    )
+    assert (
+        ApiErrorContract.model_validate(empty_desc_conflict.json()).code
+        == "idempotency_key_conflict"
+    )
+
+    # 7. Pagination boundaries for accounts and ledger
+    paged_accounts = await accounts_client.list_accounts(
+        access_token=actor.access_token,
+        limit=2,
+        offset=1,
+    )
+    assert len(paged_accounts) == 2
+
+    page_slice = await accounts_client.get_ledger(
+        access_token=actor.access_token,
+        account_id=rub_1.id,
+        limit=1,
+        offset=1,
+    )
+    assert page_slice.total == 2
+    assert len(page_slice.items) == 1
+    assert page_slice.items[0].direction == "DEBIT"
+
+    empty_page = await accounts_client.get_ledger(
+        access_token=actor.access_token,
+        account_id=rub_1.id,
+        limit=10,
+        offset=50,
+    )
+    assert empty_page.total == 2
+    assert empty_page.items == []
+
+
+@pytest.mark.api
+async def test_balance_upper_bound_prevents_numeric_overflow_500(
+    accounts_client: AccountsClient,
+    db_session_factory: async_sessionmaker[AsyncSession],
+    user_factory: UserActorFactory,
+) -> None:
+    actor = await user_factory("overflow_guard")
+    acc = await accounts_client.create_account(access_token=actor.access_token, currency="USD")
+
+    async with db_session_factory() as session:
+        await session.execute(
+            update(Account).where(Account.id == acc.id).values(balance=Decimal("9999999999995.00"))
+        )
+        await session.commit()
+
+    overflow_resp = await accounts_client.deposit_raw(
+        access_token=actor.access_token,
+        account_id=acc.id,
+        amount="10.00",
+        expected_status=409,
+    )
+    assert ApiErrorContract.model_validate(overflow_resp.json()).code == "balance_limit_exceeded"

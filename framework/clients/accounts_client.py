@@ -37,14 +37,16 @@ class AccountsClient:
         *,
         access_token: str,
         owner_id: uuid.UUID | None = None,
+        limit: int = 50,
+        offset: int = 0,
     ) -> list[AccountContract]:
-        params: dict[str, Any] = {}
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
         if owner_id is not None:
             params["owner_id"] = str(owner_id)
         resp = await self._requester.request_raw(
             "GET",
             "/api/v1/accounts",
-            params=params or None,
+            params=params,
             headers=bearer_headers(access_token),
             expected_status=200,
         )

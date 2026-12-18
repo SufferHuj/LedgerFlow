@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from decimal import Decimal
 
 import allure
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import Account, EntryDirection, LedgerEntry, Transfer
@@ -62,6 +62,7 @@ class LedgerVerifier:
     async def assert_account_ledger_invariant(self, account_id: uuid.UUID) -> Decimal:
         with allure.step(f"Verify ledger invariant (balance == credits - debits) for {account_id}"):
             async with self._session_factory() as session:
+                await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
                 balance = (
                     await session.execute(select(Account.balance).where(Account.id == account_id))
                 ).scalar_one()

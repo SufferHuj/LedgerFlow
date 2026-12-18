@@ -1,5 +1,7 @@
 import pytest
+from pydantic import ValidationError
 
+from app.config import Settings
 from framework.config import TestSettings
 from framework.utils.seed import SeededDataGenerator, compute_worker_seed, resolve_base_seed
 
@@ -50,3 +52,39 @@ def test_settings_reads_environment_overrides(monkeypatch: pytest.MonkeyPatch) -
 
     assert settings.base_url == "http://10.0.0.5:9000"
     assert settings.http_max_retries == 5
+
+
+@pytest.mark.unit
+def test_sut_settings_blocks_insecure_defaults_in_production() -> None:
+    with pytest.raises(ValidationError, match="JWT_SECRET_KEY"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+        )
+
+    with pytest.raises(ValidationError, match="BCRYPT_ROUNDS"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            jwt_secret_key="prod-strong-random-jwt-signing-secret-key-2026!",
+            bcrypt_rounds=4,
+            bootstrap_admin_password="ProdStrongAdminPassword!99",
+        )
+
+    with pytest.raises(ValidationError, match="BOOTSTRAP_ADMIN_PASSWORD"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            jwt_secret_key="prod-strong-random-jwt-signing-secret-key-2026!",
+            bcrypt_rounds=12,
+            bootstrap_admin_password="ChangeMeAdmin123!",
+        )
+
+    valid_prod = Settings(
+        _env_file=None,
+        app_env="production",
+        jwt_secret_key="prod-strong-random-jwt-signing-secret-key-2026!",
+        bcrypt_rounds=12,
+        bootstrap_admin_password="ProdStrongAdminPassword!99",
+    )
+    assert valid_prod.bcrypt_rounds == 12

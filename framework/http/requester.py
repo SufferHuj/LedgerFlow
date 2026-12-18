@@ -10,7 +10,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from framework.utils.curl import build_masked_curl
-from framework.utils.masking import mask_headers, mask_json_text, mask_string, mask_url
+from framework.utils.masking import mask_data, mask_headers, mask_json_text, mask_string, mask_url
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -46,6 +46,16 @@ def _is_retry_safe(method: str, headers: Mapping[str, str] | None) -> bool:
     return False
 
 
+def _parse_masked_body_object(raw_text: str, extra_secrets: Iterable[str]) -> Any:
+    if not raw_text:
+        return ""
+    try:
+        parsed = json.loads(raw_text)
+    except (json.JSONDecodeError, TypeError):
+        return mask_string(raw_text, extra_secrets=extra_secrets)
+    return mask_data(parsed, extra_secrets=extra_secrets)
+
+
 class AsyncRequester:
     """Async HTTP client wrapper with masking, retries, Allure steps, and Pydantic validation."""
 
@@ -60,7 +70,11 @@ class AsyncRequester:
         self._client = client
         self._max_retries = max(0, max_retries)
         self._retry_backoff = max(0.0, retry_backoff)
-        self._extra_secrets = tuple(extra_secrets)
+        self._extra_secrets: set[str] = {s for s in extra_secrets if s}
+
+    def register_secret(self, secret: str) -> None:
+        if secret and len(secret) >= 4:
+            self._extra_secrets.add(secret)
 
     async def request_raw(
         self,
@@ -79,8 +93,9 @@ class AsyncRequester:
             _is_retry_safe(upper_method, merged_headers) if allow_retries is None else allow_retries
         )
         max_attempts = (1 + self._max_retries) if retry_enabled else 1
+        secrets_snapshot = tuple(self._extra_secrets)
 
-        step_title = f"HTTP {upper_method} {mask_url(url, self._extra_secrets)}"
+        step_title = f"HTTP {upper_method} {mask_url(url, secrets_snapshot)}"
         with allure.step(step_title):
             response: httpx.Response | None = None
             last_transport_exc: httpx.TransportError | None = None
@@ -100,9 +115,9 @@ class AsyncRequester:
                     if attempt + 1 < max_attempts:
                         await asyncio.sleep(self._retry_backoff * (2**attempt))
                         continue
-                    safe_err = mask_string(str(exc), self._extra_secrets)
+                    safe_err = mask_string(str(exc), secrets_snapshot)
                     raise httpx.TransportError(
-                        f"HTTP {upper_method} {mask_url(url, self._extra_secrets)} failed after "
+                        f"HTTP {upper_method} {mask_url(url, secrets_snapshot)} failed after "
                         f"{max_attempts} attempt(s): {safe_err}"
                     ) from None
 
@@ -115,11 +130,12 @@ class AsyncRequester:
             assert response is not None
 
             elapsed_ms = (time.perf_counter() - start_ts) * 1000.0
-            masked_curl = build_masked_curl(response.request, extra_secrets=self._extra_secrets)
-            masked_resp_body = mask_json_text(response.text, extra_secrets=self._extra_secrets)
+            masked_curl = build_masked_curl(response.request, extra_secrets=secrets_snapshot)
+            masked_resp_text = mask_json_text(response.text, extra_secrets=secrets_snapshot)
+            masked_resp_obj = _parse_masked_body_object(response.text, secrets_snapshot)
             masked_resp_headers = mask_headers(
                 dict(response.headers),
-                extra_secrets=self._extra_secrets,
+                extra_secrets=secrets_snapshot,
             )
 
             logger.info(
@@ -140,7 +156,7 @@ class AsyncRequester:
                     "status_code": response.status_code,
                     "elapsed_ms": round(elapsed_ms, 2),
                     "headers": masked_resp_headers,
-                    "body": masked_resp_body,
+                    "body": masked_resp_obj,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -155,11 +171,11 @@ class AsyncRequester:
                 response.status_code,
                 expected_status,
             ):
-                safe_url = mask_url(str(response.request.url), self._extra_secrets)
+                safe_url = mask_url(str(response.request.url), secrets_snapshot)
                 raise UnexpectedStatusError(
                     f"Unexpected status for {upper_method} {safe_url}: "
                     f"expected {expected_status}, got {response.status_code}.\n"
-                    f"Response: {masked_resp_body}\n"
+                    f"Response: {masked_resp_text}\n"
                     f"cURL: {masked_curl}",
                     status_code=response.status_code,
                 )
@@ -187,10 +203,11 @@ class AsyncRequester:
             expected_status=expected_status,
             allow_retries=allow_retries,
         )
+        secrets_snapshot = tuple(self._extra_secrets)
         try:
             payload = response.json()
         except json.JSONDecodeError as exc:
-            masked_body = mask_string(response.text, self._extra_secrets)
+            masked_body = mask_string(response.text, secrets_snapshot)
             raise ContractValidationError(
                 f"Expected JSON body for {response_model.__name__}, got non-JSON: {masked_body}"
             ) from exc
@@ -198,13 +215,13 @@ class AsyncRequester:
         try:
             return response_model.model_validate(payload)
         except ValidationError as exc:
-            masked_body = mask_json_text(response.text, self._extra_secrets)
+            masked_body = mask_json_text(response.text, secrets_snapshot)
             safe_errors = json.dumps(
                 exc.errors(include_input=False, include_url=False),
                 ensure_ascii=False,
                 indent=2,
             )
-            masked_err = mask_string(safe_errors, self._extra_secrets)
+            masked_err = mask_string(safe_errors, secrets_snapshot)
             raise ContractValidationError(
                 f"Response contract validation failed for {response_model.__name__}:\n"
                 f"{masked_err}\nPayload: {masked_body}"
