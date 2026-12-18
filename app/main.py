@@ -8,7 +8,6 @@ from fastapi import APIRouter, FastAPI, Request, Response
 from app.api.v1 import accounts, auth, health, transfers, ws
 from app.config import get_settings
 from app.core.exceptions import register_exception_handlers
-from app.db.base import Base
 from app.db.session import AsyncSessionLocal, engine
 from app.schemas.common import ErrorResponse
 from app.services.auth_service import ensure_bootstrap_admin
@@ -18,9 +17,6 @@ _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
     async with AsyncSessionLocal() as session:
         await ensure_bootstrap_admin(session)
 

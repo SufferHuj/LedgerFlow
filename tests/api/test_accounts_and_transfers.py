@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.models import Account
+from app.db.models import Account, EntryDirection, LedgerEntry, OperationType
 from framework.clients.accounts_client import AccountsClient
 from framework.clients.transfers_client import TransfersClient
 from framework.factories.payloads import make_transfer_payload
@@ -289,8 +289,17 @@ async def test_balance_upper_bound_prevents_numeric_overflow_500(
     acc = await accounts_client.create_account(access_token=actor.access_token, currency="USD")
 
     async with db_session_factory() as session:
-        await session.execute(
-            update(Account).where(Account.id == acc.id).values(balance=Decimal("9999999999995.00"))
+        seed_cap = Decimal("9999999999995.00")
+        await session.execute(update(Account).where(Account.id == acc.id).values(balance=seed_cap))
+        session.add(
+            LedgerEntry(
+                account_id=acc.id,
+                transfer_id=None,
+                operation_type=OperationType.DEPOSIT.value,
+                direction=EntryDirection.CREDIT.value,
+                amount=seed_cap,
+                balance_after=seed_cap,
+            )
         )
         await session.commit()
 

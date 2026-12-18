@@ -1,10 +1,12 @@
+import asyncio
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import text
+from alembic.config import Config as AlembicConfig
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -12,7 +14,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from app.db.base import Base
+from alembic import command
 from framework.clients.accounts_client import AccountsClient
 from framework.clients.auth_client import AuthClient
 from framework.clients.transfers_client import TransfersClient
@@ -89,18 +91,26 @@ def data_generator(session_seed: int, worker_id: str) -> SeededDataGenerator:
     return SeededDataGenerator(seed=session_seed, worker_id=worker_id)
 
 
+def _run_alembic_upgrade_sync(database_url: str) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    alembic_cfg = AlembicConfig(str(repo_root / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(repo_root / "alembic"))
+    alembic_cfg.attributes["database_url"] = database_url
+    alembic_cfg.attributes["configure_logger"] = False
+    command.upgrade(alembic_cfg, "head")
+
+
 @pytest.fixture(scope="session")
 async def db_engine(test_settings: TestSettings) -> AsyncGenerator[AsyncEngine]:
+    # Apply Alembic migrations (serialized internally via pg_advisory_xact_lock in alembic/env.py)
+    await asyncio.to_thread(_run_alembic_upgrade_sync, test_settings.database_url)
+
     engine = create_async_engine(
         test_settings.database_url,
         pool_size=5,
         max_overflow=10,
         pool_pre_ping=True,
     )
-    # Serialize DDL schema initialization across parallel pytest-xdist workers
-    async with engine.begin() as conn:
-        await conn.execute(text("SELECT pg_advisory_xact_lock(842910421)"))
-        await conn.run_sync(Base.metadata.create_all)
     yield engine
     await engine.dispose()
 

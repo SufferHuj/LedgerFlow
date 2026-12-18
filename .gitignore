@@ -20,9 +20,11 @@ build/
 .coverage.*
 htmlcov/
 
-# Allure artifacts
+# Allure & Load test artifacts
 allure-results/
 allure-report/
+locust-*.csv
+locust-report.html
 
 # Environment & secrets (never commit real .env files)
 .env

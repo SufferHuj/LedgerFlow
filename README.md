@@ -41,6 +41,7 @@
 | **3. API & WS** | `tests/api/` (`-m api`) | Функциональные тесты `Auth`, `Accounts`, `Transfers`, защита от путаницы `access`/`refresh` токенов, фильтрация NUL-байтов, RBAC (`USER` vs `ADMIN`), заморозка счёта, WebSocket-события и закрытие с кодом `1008` при нарушении прав. |
 | **4. Concurrency** | `tests/concurrency/` (`-m concurrency`) | Гонки на `asyncio.gather`: 25 одновременных списаний при балансе на 10 операций (0 овердрафтов), 20 одновременных запросов с одним `Idempotency-Key` (ровно 1 проводка в БД) + подмена суммы, 24 встречных перевода `A <-> B` без deadlock, пачка параллельных переводов при активном WebSocket-слушателе. |
 | **5. E2E & Contract** | `tests/e2e/`, `tests/contract/` (`-m "e2e or contract"`) | Трёхсторонняя сверка `HTTP API == WebSocket == PostgreSQL ledger` на цепочке переводов и заморозке; property-based фаззинг всех ручек `/openapi.json` через `Schemathesis`. |
+| **6. Load & Reconcile** | `loadtests/locustfile.py`, `loadtests/reconcile.py` | Смешанный нагрузочный профиль `Locust` (регистрации, балансы, P2P-переводы, идемпотентные повторы, выписки) с автоматическим SLA-гейтом (`p95`, `fail_ratio`) и глобальной SQL-сверкой двойной записи по всей БД. |
 
 ---
 
@@ -77,6 +78,14 @@ python -m venv .venv
 # Отдельно конкурентные гонки или контрактный фаззинг Schemathesis
 .\.venv\Scripts\python.exe -m pytest -m concurrency -v
 .\.venv\Scripts\python.exe -m pytest -m contract -v
+
+# Headless-прогон нагрузки Locust (20 пользователей, 15 секунд) + глобальная сверка БД
+.\.venv\Scripts\python.exe -m locust -f loadtests/locustfile.py --headless -u 20 -r 5 -t 15s --host http://127.0.0.1:8000 --only-summary
+.\.venv\Scripts\python.exe -m loadtests.reconcile
+
+# Проверка миграций Alembic и отсутствия расхождений с ORM-моделями
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic check
 ```
 
 ### 4. Линтеры, типизация и локальный Allure-отчёт

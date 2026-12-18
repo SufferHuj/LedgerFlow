@@ -166,8 +166,8 @@ async def test_db_check_transfer_positive_amount_and_distinct_accounts(
 ) -> None:
     user = await _create_test_user(db_session, data_generator, prefix="txcheck")
     user_id = user.id
-    acc_1 = Account(owner_id=user_id, currency=Currency.EUR.value, balance=Decimal("500.00"))
-    acc_2 = Account(owner_id=user_id, currency=Currency.EUR.value, balance=Decimal("100.00"))
+    acc_1 = Account(owner_id=user_id, currency=Currency.EUR.value, balance=Decimal("0.00"))
+    acc_2 = Account(owner_id=user_id, currency=Currency.EUR.value, balance=Decimal("0.00"))
     db_session.add_all([acc_1, acc_2])
     await db_session.commit()
     acc_1_id, acc_2_id = acc_1.id, acc_2.id
