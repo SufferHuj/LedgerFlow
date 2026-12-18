@@ -223,6 +223,9 @@ jobs:
           import re
 
           results_dir = pathlib.Path("allure-results-integration")
+          if not results_dir.exists():
+              print("No integration Allure directory generated (prior step failed before pytest).")
+              raise SystemExit(1)
           files = list(results_dir.glob("*"))
           assert files, "No Allure files produced"
 

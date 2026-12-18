@@ -55,7 +55,12 @@ def test_settings_reads_environment_overrides(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.unit
-def test_sut_settings_blocks_insecure_defaults_in_production() -> None:
+def test_sut_settings_blocks_insecure_defaults_in_production(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in ("JWT_SECRET_KEY", "BCRYPT_ROUNDS", "BOOTSTRAP_ADMIN_PASSWORD"):
+        monkeypatch.delenv(var, raising=False)
+
     with pytest.raises(ValidationError, match="JWT_SECRET_KEY"):
         Settings(
             _env_file=None,
