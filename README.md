@@ -94,7 +94,10 @@ allure serve allure-results
 
 ## CI/CD и Allure Report
 
-Пайплайн [`.github/workflows/ci.yml`](.github/workflows/ci.yml) разделён на три стадии:
+Живой отчёт последнего прогона `main`: **https://sufferhuj.github.io/LedgerFlow/**
+
+Пайплайн [`.github/workflows/ci.yml`](.github/workflows/ci.yml) разделён на четыре джобы:
 1. **`quality-and-unit`** — `ruff check`, `ruff format --check`, `mypy` и офлайн `tests/unit` без БД.
 2. **`async-integration-suite`** — поднимает сервисный контейнер `postgres:16-alpine`, стартует `LedgerFlow API`, гоняет `db`, `api`, `concurrency`, `e2e` и `contract` (`Schemathesis`), проверяет `allure-results` на отсутствие утечек секретов и публикует таблицу результатов с `--seed` в `$GITHUB_STEP_SUMMARY`.
-3. **`publish-allure-pages`** — подтягивает прошлую папку `history/` с GitHub Pages для сохранения графиков трендов, собирает HTML-отчёт и деплоит его на GitHub Pages.
+3. **`build-allure-report`** — подтягивает прошлую папку `history/` с GitHub Pages для сохранения графиков трендов, собирает HTML-отчёт и выгружает Pages-артефакт.
+4. **`deploy-allure-pages`** — изолированный деплой артефакта на GitHub Pages с минимальными правами (`pages: write`, `id-token: write`).
