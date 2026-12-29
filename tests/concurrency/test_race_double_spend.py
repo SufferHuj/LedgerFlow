@@ -3,10 +3,10 @@ from decimal import Decimal
 
 import pytest
 
+from framework.actors import UserFactory
 from framework.contracts import ApiErrorContract, TransferContract
 from framework.db import LedgerVerifier
 from framework.seed import SeededDataGenerator
-from tests.conftest import UserFactory
 
 
 @pytest.mark.concurrency

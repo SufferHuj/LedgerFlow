@@ -25,28 +25,20 @@ def _fmt_money(amount: Decimal | str) -> str:
 
 
 class LedgerApi:
-    """Ergonomic domain API client with optional bound Bearer token."""
+    """LedgerFlow client with an optional per-user token."""
 
     def __init__(self, requester: AsyncRequester, *, token: str | None = None) -> None:
-        self._req = requester
+        self._requester = requester
         self._token = token
 
     def with_token(self, token: str | None) -> "LedgerApi":
-        return LedgerApi(self._req, token=token)
+        return LedgerApi(self._requester, token=token)
 
-    def _headers(
-        self,
-        extra: Mapping[str, str] | None = None,
-        *,
-        token: str | None = None,
-    ) -> dict[str, str]:
-        effective = self._token if token is None else token
-        hdrs: dict[str, str] = {}
-        if effective is not None:
-            hdrs["Authorization"] = f"Bearer {effective}"
+    def _headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {self._token}"} if self._token is not None else {}
         if extra:
-            hdrs.update(extra)
-        return hdrs
+            headers.update(extra)
+        return headers
 
     async def raw(
         self,
@@ -65,7 +57,7 @@ class LedgerApi:
         if idempotency_key is not None:
             extra["Idempotency-Key"] = idempotency_key
         req_headers = self._headers(extra) if include_auth else extra
-        return await self._req.request(
+        return await self._requester.request(
             method,
             path,
             params=params,
@@ -76,10 +68,10 @@ class LedgerApi:
         )
 
     async def health(self) -> HealthContract:
-        return await self._req.request_model("GET", "/health", response_model=HealthContract)
+        return await self._requester.request_model("GET", "/health", response_model=HealthContract)
 
     async def register(self, *, email: str, password: str, full_name: str) -> UserContract:
-        return await self._req.request_model(
+        return await self._requester.request_model(
             "POST",
             "/api/v1/auth/register",
             json_body={"email": email, "password": password, "full_name": full_name},
@@ -88,7 +80,7 @@ class LedgerApi:
         )
 
     async def login(self, *, email: str, password: str) -> TokenPairContract:
-        return await self._req.request_model(
+        return await self._requester.request_model(
             "POST",
             "/api/v1/auth/login",
             json_body={"email": email, "password": password},
@@ -96,7 +88,7 @@ class LedgerApi:
         )
 
     async def refresh(self, refresh_token: str) -> TokenPairContract:
-        return await self._req.request_model(
+        return await self._requester.request_model(
             "POST",
             "/api/v1/auth/refresh",
             json_body={"refresh_token": refresh_token},
@@ -104,7 +96,7 @@ class LedgerApi:
         )
 
     async def logout(self, refresh_token: str) -> httpx.Response:
-        return await self._req.request(
+        return await self._requester.request(
             "POST",
             "/api/v1/auth/logout",
             json_body={"refresh_token": refresh_token},
@@ -112,7 +104,7 @@ class LedgerApi:
         )
 
     async def me(self) -> UserContract:
-        return await self._req.request_model(
+        return await self._requester.request_model(
             "GET",
             "/api/v1/auth/me",
             headers=self._headers(),
@@ -120,7 +112,7 @@ class LedgerApi:
         )
 
     async def create_account(self, currency: CurrencyLiteral = "RUB") -> AccountContract:
-        return await self._req.request_model(
+        return await self._requester.request_model(
             "POST",
             "/api/v1/accounts",
             headers=self._headers(),
@@ -139,17 +131,17 @@ class LedgerApi:
         params: dict[str, Any] = {"limit": limit, "offset": offset}
         if owner_id is not None:
             params["owner_id"] = str(owner_id)
-        resp = await self._req.request(
+        resp = await self._requester.request(
             "GET",
             "/api/v1/accounts",
             params=params,
             headers=self._headers(),
             expected_status=200,
         )
-        return _ACCOUNTS_ADAPTER.validate_python(resp.json())
+        return self._requester.parse_response(resp, _ACCOUNTS_ADAPTER.validate_python)
 
     async def get_account(self, account_id: uuid.UUID | str) -> AccountContract:
-        return await self._req.request_model(
+        return await self._requester.request_model(
             "GET",
             f"/api/v1/accounts/{account_id}",
             headers=self._headers(),
@@ -163,22 +155,21 @@ class LedgerApi:
         *,
         idempotency_key: str | None = None,
     ) -> tuple[AccountContract, httpx.Response]:
-        extra = {"Idempotency-Key": idempotency_key} if idempotency_key is not None else None
-        resp = await self._req.request(
+        resp = await self.raw(
             "POST",
             f"/api/v1/accounts/{account_id}/deposit",
-            headers=self._headers(extra),
+            idempotency_key=idempotency_key,
             json_body={"amount": _fmt_money(amount)},
             expected_status=200,
         )
-        return AccountContract.model_validate(resp.json()), resp
+        return self._requester.parse_response(resp, AccountContract.model_validate), resp
 
     async def set_account_status(
         self,
         account_id: uuid.UUID | str,
         status: str,
     ) -> AccountContract:
-        return await self._req.request_model(
+        return await self._requester.request_model(
             "PATCH",
             f"/api/v1/accounts/{account_id}/status",
             headers=self._headers(),
@@ -193,7 +184,7 @@ class LedgerApi:
         limit: int = 50,
         offset: int = 0,
     ) -> LedgerPageContract:
-        return await self._req.request_model(
+        return await self._requester.request_model(
             "GET",
             f"/api/v1/accounts/{account_id}/ledger",
             params={"limit": limit, "offset": offset},
@@ -217,17 +208,17 @@ class LedgerApi:
         }
         if description is not None:
             body["description"] = description
-        resp = await self._req.request(
+        resp = await self.raw(
             "POST",
             "/api/v1/transfers",
-            headers=self._headers({"Idempotency-Key": idempotency_key}),
+            idempotency_key=idempotency_key,
             json_body=body,
             expected_status={200, 201},
         )
-        return TransferContract.model_validate(resp.json()), resp
+        return self._requester.parse_response(resp, TransferContract.model_validate), resp
 
     async def get_transfer(self, transfer_id: uuid.UUID | str) -> TransferContract:
-        return await self._req.request_model(
+        return await self._requester.request_model(
             "GET",
             f"/api/v1/transfers/{transfer_id}",
             headers=self._headers(),

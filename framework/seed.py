@@ -3,7 +3,7 @@ import random
 import re
 import secrets
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from faker import Faker
 
@@ -14,7 +14,7 @@ _WORKER_INDEX_RE = re.compile(r"^gw(\d+)$")
 @dataclass(frozen=True, slots=True)
 class UserCredentials:
     email: str
-    password: str
+    password: str = field(repr=False)
     full_name: str
 
     def register_payload(self) -> dict[str, str]:

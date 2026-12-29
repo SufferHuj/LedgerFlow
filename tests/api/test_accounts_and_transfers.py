@@ -2,13 +2,10 @@ import uuid
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.models import Account, EntryDirection, LedgerEntry, OperationType
+from framework.actors import Actor, UserFactory
 from framework.contracts import ApiErrorContract
 from framework.seed import SeededDataGenerator
-from tests.conftest import UserFactory
 
 
 @pytest.mark.api
@@ -143,29 +140,12 @@ async def test_transfer_validation_rules_and_pagination(
 
 @pytest.mark.api
 async def test_balance_cap_returns_409_instead_of_numeric_overflow_500(
-    db_session_factory: async_sessionmaker[AsyncSession],
-    user_factory: UserFactory,
+    account_near_limit: tuple[Actor, uuid.UUID],
 ) -> None:
-    actor = await user_factory("overflow")
-    acc = await actor.open_account("USD")
-
-    async with db_session_factory() as s:
-        cap = Decimal("9999999999995.00")
-        await s.execute(update(Account).where(Account.id == acc.id).values(balance=cap))
-        s.add(
-            LedgerEntry(
-                account_id=acc.id,
-                operation_type=OperationType.DEPOSIT.value,
-                direction=EntryDirection.CREDIT.value,
-                amount=cap,
-                balance_after=cap,
-            )
-        )
-        await s.commit()
-
+    actor, account_id = account_near_limit
     resp = await actor.api.raw(
         "POST",
-        f"/api/v1/accounts/{acc.id}/deposit",
+        f"/api/v1/accounts/{account_id}/deposit",
         json_body={"amount": "10.00"},
         expected_status=409,
     )

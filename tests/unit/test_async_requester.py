@@ -3,6 +3,7 @@ import pytest
 import respx
 from pydantic import BaseModel
 
+from framework.api import LedgerApi
 from framework.requester import AsyncRequester, ContractValidationError, UnexpectedStatusError
 
 
@@ -97,3 +98,35 @@ async def test_requester_retry_policy_respects_idempotency() -> None:
     assert idem_post.call_count == 2
     assert resp_unsafe.status_code == 503
     assert unsafe_post.call_count == 1
+
+
+@pytest.mark.unit
+async def test_list_and_payment_contract_errors_are_masked() -> None:
+    invalid = {"password": "dummy-value", "balance": "not-money"}
+    with respx.mock(base_url="http://ledgerflow.mock") as mock:
+        mock.get("/api/v1/accounts").respond(200, json=[invalid])
+        mock.post("/api/v1/accounts/source/deposit").respond(200, json=invalid)
+        mock.post("/api/v1/transfers").respond(201, json=invalid)
+        async with httpx.AsyncClient(base_url="http://ledgerflow.mock") as client:
+            api = LedgerApi(AsyncRequester(client))
+            with pytest.raises(ContractValidationError) as listing:
+                await api.list_accounts()
+            with pytest.raises(ContractValidationError) as deposit:
+                await api.deposit("source", "5.00")
+            with pytest.raises(ContractValidationError) as transfer:
+                await api.transfer("source", "target", "5.00", idempotency_key="key")
+
+    for error in (listing, deposit, transfer):
+        assert "dummy-value" not in str(error.value)
+        assert "***REDACTED***" in str(error.value)
+
+
+@pytest.mark.unit
+async def test_non_json_response_reports_endpoint_without_raw_secrets() -> None:
+    with respx.mock(base_url="http://ledgerflow.mock") as mock:
+        mock.get("/health").respond(200, text="temporary error: secret-canary")
+        async with httpx.AsyncClient(base_url="http://ledgerflow.mock") as client:
+            api = LedgerApi(AsyncRequester(client, extra_secrets=["secret-canary"]))
+            with pytest.raises(ContractValidationError, match=r"Expected JSON.*health") as error:
+                await api.health()
+    assert "secret-canary" not in str(error.value)

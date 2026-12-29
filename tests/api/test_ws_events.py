@@ -3,6 +3,7 @@ from decimal import Decimal
 import pytest
 from websockets.exceptions import ConnectionClosed
 
+from framework.actors import Actor, UserFactory
 from framework.contracts import (
     WsDepositEventContract,
     WsStatusEventContract,
@@ -11,7 +12,6 @@ from framework.contracts import (
 )
 from framework.seed import SeededDataGenerator
 from framework.ws import AsyncWSClient
-from tests.conftest import Actor, UserFactory
 
 
 @pytest.mark.api

@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Container, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from typing import Any, TypeVar
 
 import allure
@@ -123,7 +123,6 @@ class AsyncRequester:
             assert response is not None
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             curl_cmd = build_masked_curl(response.request, secrets)
-            body_text = mask_json_text(response.text, secrets)
 
             logger.info(
                 "%s -> %d (%.1f ms) | %s", title, response.status_code, elapsed_ms, curl_cmd
@@ -147,6 +146,7 @@ class AsyncRequester:
             if expected_status is not None and not _status_ok(
                 response.status_code, expected_status
             ):
+                body_text = mask_json_text(response.text, secrets)
                 safe_url = mask_url(str(response.request.url), secrets)
                 raise UnexpectedStatusError(
                     f"Unexpected status for {verb} {safe_url}: expected {expected_status}, "
@@ -176,23 +176,25 @@ class AsyncRequester:
             expected_status=expected_status,
             allow_retries=allow_retries,
         )
+        return self.parse_response(resp, response_model.model_validate)
+
+    def parse_response[T](self, response: httpx.Response, validate: Callable[[Any], T]) -> T:
+        """Apply the same error handling to single models, lists and responses with metadata."""
         secrets = tuple(self._secrets)
+        endpoint = mask_url(str(response.request.url), secrets)
         try:
-            payload = resp.json()
-        except json.JSONDecodeError as exc:
+            payload = response.json()
+        except (json.JSONDecodeError, UnicodeDecodeError):
             raise ContractValidationError(
-                f"Expected JSON for {response_model.__name__}, got: "
-                f"{mask_string(resp.text, secrets)}"
-            ) from exc
+                f"Expected JSON from {endpoint}: {mask_string(response.text, secrets)}"
+            ) from None
 
         try:
-            return response_model.model_validate(payload)
+            return validate(payload)
         except ValidationError as exc:
-            safe_errs = mask_string(
-                json.dumps(exc.errors(include_input=False, include_url=False), indent=2),
-                secrets,
-            )
+            errors = exc.errors(include_input=False, include_url=False, include_context=False)
+            details = mask_string(json.dumps(errors, indent=2), secrets)
             raise ContractValidationError(
-                f"Contract validation failed for {response_model.__name__}:\n"
-                f"{safe_errs}\nPayload: {mask_json_text(resp.text, secrets)}"
+                f"Contract validation failed for {endpoint}:\n{details}\n"
+                f"Payload: {mask_json_text(response.text, secrets)}"
             ) from None

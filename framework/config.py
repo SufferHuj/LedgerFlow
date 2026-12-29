@@ -12,6 +12,7 @@ class TestSettings(BaseSettings):
     database_url: str = Field(
         default="postgresql+asyncpg://ledgerflow:ledgerflow_local_dev@127.0.0.1:5432/ledgerflow",
         validation_alias="TEST_DATABASE_URL",
+        repr=False,
     )
     http_timeout: float = Field(default=10.0, validation_alias="TEST_HTTP_TIMEOUT")
     http_max_retries: int = Field(default=2, validation_alias="TEST_HTTP_MAX_RETRIES")
@@ -24,6 +25,7 @@ class TestSettings(BaseSettings):
     admin_password: str = Field(
         default="ChangeMeAdmin123!",
         validation_alias="BOOTSTRAP_ADMIN_PASSWORD",
+        repr=False,
     )
 
     model_config = SettingsConfigDict(

@@ -3,16 +3,13 @@ from datetime import UTC, datetime, timedelta
 
 import jwt
 import pytest
-from sqlalchemy import update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from websockets.exceptions import ConnectionClosed
 
-from app.db.models import User
+from framework.actors import Actor, UserFactory
 from framework.api import LedgerApi
 from framework.contracts import ApiErrorContract
 from framework.seed import SeededDataGenerator
 from framework.ws import AsyncWSClient
-from tests.conftest import UserFactory
 
 
 @pytest.mark.api
@@ -151,16 +148,9 @@ async def test_expired_forged_jwt_and_security_headers(
 async def test_deactivated_user_blocked_on_rest_and_ws(
     api: LedgerApi,
     ws_client: AsyncWSClient,
-    db_session_factory: async_sessionmaker[AsyncSession],
-    user_factory: UserFactory,
+    inactive_account_owner: tuple[Actor, uuid.UUID],
 ) -> None:
-    actor = await user_factory("deactivated")
-    acc = await actor.open_account("RUB")
-
-    async with db_session_factory() as s:
-        await s.execute(update(User).where(User.id == actor.user.id).values(is_active=False))
-        await s.commit()
-
+    actor, account_id = inactive_account_owner
     for resp in (
         await actor.api.raw("GET", "/api/v1/auth/me", expected_status=403),
         await api.raw(
@@ -179,6 +169,6 @@ async def test_deactivated_user_blocked_on_rest_and_ws(
         assert ApiErrorContract.model_validate(resp.json()).code == "user_inactive"
 
     with pytest.raises(ConnectionClosed) as exc:
-        async with ws_client.connect_account(acc.id, access_token=actor.access_token) as stream:
+        async with ws_client.connect_account(account_id, access_token=actor.access_token) as stream:
             await stream.next_event()
     assert exc.value.rcvd is not None and exc.value.rcvd.code == 1008

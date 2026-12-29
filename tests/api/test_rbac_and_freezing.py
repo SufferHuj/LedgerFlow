@@ -2,9 +2,9 @@ from decimal import Decimal
 
 import pytest
 
+from framework.actors import Actor, UserFactory
 from framework.contracts import ApiErrorContract
 from framework.seed import SeededDataGenerator
-from tests.conftest import Actor, UserFactory
 
 
 @pytest.mark.api

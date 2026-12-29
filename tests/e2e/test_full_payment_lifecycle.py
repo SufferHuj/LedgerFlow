@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 
+from framework.actors import Actor, UserFactory
 from framework.contracts import (
     ApiErrorContract,
     WsDepositEventContract,
@@ -12,7 +13,6 @@ from framework.contracts import (
 from framework.db import LedgerVerifier
 from framework.seed import SeededDataGenerator
 from framework.ws import AsyncWSClient
-from tests.conftest import Actor, UserFactory
 
 
 @pytest.mark.e2e

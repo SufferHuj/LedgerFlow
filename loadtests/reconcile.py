@@ -13,57 +13,31 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from framework.config import get_test_settings
+from framework.db import ACCOUNT_TOTALS
 
 _MISMATCH_SQL = text(
-    """
-    SELECT
-        a.id,
-        a.balance,
-        COALESCE(SUM(CASE WHEN le.direction = 'CREDIT' THEN le.amount ELSE 0 END), 0) AS credits,
-        COALESCE(SUM(CASE WHEN le.direction = 'DEBIT' THEN le.amount ELSE 0 END), 0) AS debits
-    FROM accounts a
-    LEFT JOIN ledger_entries le ON le.account_id = a.id
-    GROUP BY a.id, a.balance
-    HAVING a.balance < 0
-        OR a.balance <> (
-            COALESCE(SUM(CASE WHEN le.direction = 'CREDIT' THEN le.amount ELSE 0 END), 0)
-            - COALESCE(SUM(CASE WHEN le.direction = 'DEBIT' THEN le.amount ELSE 0 END), 0)
-        )
+    f"""
+    SELECT * FROM ({ACCOUNT_TOTALS}) AS totals
+    WHERE balance < 0 OR balance <> credits - debits
     """
 )
 
 _GLOBAL_TRANSFER_PARITY_SQL = text(
     """
     SELECT
-        COUNT(DISTINCT a.id) AS total_accounts,
+        (SELECT COUNT(*) FROM accounts) AS total_accounts,
         (SELECT COUNT(*) FROM transfers) AS total_transfers,
-        COALESCE(
-            SUM(
-                CASE
-                    WHEN le.operation_type = 'TRANSFER' AND le.direction = 'DEBIT'
-                    THEN le.amount ELSE 0
-                END
-            ),
-            0
-        ) AS transfer_debits,
-        COALESCE(
-            SUM(
-                CASE
-                    WHEN le.operation_type = 'TRANSFER' AND le.direction = 'CREDIT'
-                    THEN le.amount ELSE 0
-                END
-            ),
-            0
-        ) AS transfer_credits
-    FROM accounts a
-    LEFT JOIN ledger_entries le ON le.account_id = a.id
+        COALESCE(SUM(amount) FILTER (WHERE direction = 'DEBIT'), 0) AS transfer_debits,
+        COALESCE(SUM(amount) FILTER (WHERE direction = 'CREDIT'), 0) AS transfer_credits
+    FROM ledger_entries
+    WHERE operation_type = 'TRANSFER'
     """
 )
 
 
 async def verify_global_ledger_integrity() -> None:
     settings = get_test_settings()
-    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    engine = create_async_engine(settings.database_url, isolation_level="REPEATABLE READ")
     try:
         async with engine.connect() as conn:
             mismatches = (await conn.execute(_MISMATCH_SQL)).all()
@@ -74,10 +48,10 @@ async def verify_global_ledger_integrity() -> None:
                 )
 
             stats = (await conn.execute(_GLOBAL_TRANSFER_PARITY_SQL)).one()
-            total_accounts = int(stats[0])
-            total_transfers = int(stats[1])
-            debits = Decimal(stats[2]).quantize(Decimal("0.01"))
-            credits = Decimal(stats[3]).quantize(Decimal("0.01"))
+            total_accounts = int(stats.total_accounts)
+            total_transfers = int(stats.total_transfers)
+            debits = Decimal(stats.transfer_debits).quantize(Decimal("0.01"))
+            credits = Decimal(stats.transfer_credits).quantize(Decimal("0.01"))
 
             if debits != credits:
                 raise AssertionError(

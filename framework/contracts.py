@@ -42,8 +42,8 @@ class UserContract(BaseModel):
 
 
 class TokenPairContract(BaseModel):
-    access_token: str = Field(min_length=20)
-    refresh_token: str = Field(min_length=20)
+    access_token: str = Field(min_length=20, repr=False)
+    refresh_token: str = Field(min_length=20, repr=False)
     token_type: Literal["bearer"]
 
 

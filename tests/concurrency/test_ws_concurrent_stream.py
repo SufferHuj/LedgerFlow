@@ -3,11 +3,11 @@ from decimal import Decimal
 
 import pytest
 
+from framework.actors import UserFactory
 from framework.contracts import WsSubscribedEventContract, WsTransferEventContract
 from framework.db import LedgerVerifier
 from framework.seed import SeededDataGenerator
 from framework.ws import AsyncWSClient
-from tests.conftest import UserFactory
 
 
 @pytest.mark.concurrency

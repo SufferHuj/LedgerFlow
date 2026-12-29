@@ -2,7 +2,7 @@
 
 Асинхронный финтех-сервис счетов и переводов (`FastAPI` + `PostgreSQL 16` + `SQLAlchemy 2.0 Async` + `Alembic`) и тестовый фреймворк к нему (`httpx.AsyncClient`, `pytest-asyncio`, `websockets`, `respx`, `Schemathesis`, `Locust`, `Allure`).
 
-Сделан как асинхронный контраст к синхронному `Cinescope`: здесь `asyncio` используется там, где без него реально неудобно — проверка гонок при параллельных списаниях, идемпотентность под нагрузкой, защита от deadlock на встречных переводах и тестирование real-time WebSocket-потока.
+Асинхронные проверки запускают одновременные списания и встречные переводы, повторяют запросы с одним ключом идемпотентности и сопоставляют события WebSocket с ответами API и записями PostgreSQL.
 
 ## Архитектура
 
@@ -10,11 +10,13 @@
   - Мультивалютные счета (`RUB`/`USD`/`EUR`), `NUMERIC(18, 2)` в Postgres и `Decimal` в Python без `float`, ограничения `CHECK` и `ON DELETE RESTRICT` на уровне схемы (`alembic/`).
   - Переводы блокируют оба счёта в порядке `ORDER BY id ASC FOR UPDATE` (исключает deadlock при встречных `A -> B` и `B -> A`) и защищены `Idempotency-Key` через транзакционный `pg_advisory_xact_lock`.
   - Двойная запись в `ledger_entries` (`DEBIT`/`CREDIT` с `balance_after`), WebSocket-брокер с публикацией строго после `commit()` (поэтому `uvicorn --workers 1`), неблокирующий `bcrypt` через `asyncio.to_thread` и ротация `refresh_tokens` в БД.
-- **`framework/`** — компактный QA-фреймворк без зависимостей от `app/schemas.py`:
+- **`framework/`** — компактный QA-фреймворк без импортов из `app/`:
   - `requester.py` — `AsyncRequester` поверх `httpx.AsyncClient`: проверка статусов, Pydantic-валидация, шаги Allure, cURL-дампы, ретраи только на идемпотентные запросы (или `POST` с `Idempotency-Key`).
   - `api.py` — единый клиент `LedgerApi` с `.with_token(token)` и `.raw(...)` для негативных проверок.
   - `masking.py` — рекурсивная маскировка паролей, JWT (`eyJ...`), `Bearer`, `Cookie`, query-параметров и текстов исключений; в CI дополнена аудитом всех файлов `allure-results` (`scripts/audit_allure.py`).
-  - `contracts.py`, `ws.py`, `db.py`, `seed.py` — независимые Pydantic-контракты, WebSocket-клиент с буферизацией, прямой `LedgerVerifier` по БД и воспроизводимый `--seed` с разделением под `pytest-xdist`.
+  - `actors.py` описывает тестового пользователя и открытие счёта. `contracts.py` определяет ожидаемые ответы, `ws.py` буферизует входящие события.
+  - `db.py` сверяет баланс и проводки одним SQL-запросом без ORM сервиса. После нагрузки `loadtests/reconcile.py` использует ту же формулу для всех счетов.
+  - `seed.py` генерирует данные. Воркеры `pytest-xdist` получают общий базовый seed и собственные смещения. К email и ключам добавляется случайный идентификатор запуска для защиты от коллизий.
 - **`tests/` & `loadtests/`** — 6 слоёв проверки:
   - `tests/unit` (`-m unit`) — офлайн-тесты самого фреймворка на `respx`.
   - `tests/db` (`-m db`) — прямые async-проверки ограничений PostgreSQL и `rollback()`.
@@ -22,6 +24,12 @@
   - `tests/concurrency` (`-m concurrency`) — гонки на `asyncio.gather` (double-spend, 20 повторов одного `Idempotency-Key`, 24 встречных перевода, параллельные пополнения и WS-поток).
   - `tests/e2e`, `tests/contract` — сквозная сверка `HTTP == WS == PostgreSQL` и фаззинг OpenAPI через `Schemathesis`.
   - `loadtests/` — нагрузочный профиль `Locust` с SLA-гейтом (`p95`, `fail_ratio`) и глобальная сверка двойной записи по всей БД (`python -m loadtests.reconcile`).
+
+### Фикстуры и изоляция данных
+
+`tests/conftest.py` задаёт параметры запуска и подключает фикстуры из `tests/fixtures/`. В `tests/db/` каждый тест выполняется внутри внешней транзакции. Сессии используют точки сохранения, поэтому после теста откатываются даже изменения с `commit()`.
+
+API работает на отдельных соединениях. В `tests/api/conftest.py` подготовка нестандартных состояний фиксируется в БД до обращения к сервису. Для интеграционных и нагрузочных запусков используйте выделенную тестовую базу. Такие запуски сохраняют пользователей, счета и операции для последующей сверки.
 
 ## Локальный запуск (Windows PowerShell + Docker)
 
