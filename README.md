@@ -4,6 +4,119 @@
 [![Allure Report](https://img.shields.io/badge/Allure-Report-FF6C37)](https://sufferhuj.github.io/LedgerFlow/)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 
+**English** · [Русский](#ru)
+
+LedgerFlow combines a FastAPI service for accounts and transfers with an asynchronous test framework. The tests check for double spending and reconcile API responses with WebSocket events and PostgreSQL ledger entries.
+
+**Stack** — pytest, pytest-asyncio, HTTPX, FastAPI, SQLAlchemy, PostgreSQL 16, Alembic, Schemathesis, Locust, Docker.
+
+## Test suites
+
+| Suite | What it checks |
+| --- | --- |
+| [Unit](tests/unit/) | HTTP client, error handling, and secret masking |
+| [API](tests/api/) | Authorization, account access, and WebSocket notifications |
+| [Database](tests/db/) | PostgreSQL constraints and transaction rollback |
+| [E2E](tests/e2e/) | Consistency of API responses, WebSocket events, and database records |
+| [Concurrency](tests/concurrency/) | Concurrent debits and retries with the same `Idempotency-Key` |
+| [Contracts](tests/contract/) | API response validation against the OpenAPI schema using Schemathesis |
+| [Load](loadtests/) | Response times, failure rate, and balance reconciliation after a load test |
+
+## Project structure
+
+The [service](app/services/transfer_service.py) commits both sides of a transfer in one transaction before publishing WebSocket events. The framework validates responses against [its own models](framework/contracts.py) and [checks ledger entries](framework/db.py) directly in PostgreSQL.
+
+```text
+LedgerFlow/
+├── app/                # FastAPI service and business logic
+├── alembic/            # PostgreSQL migrations
+├── framework/          # API and WebSocket clients, contracts, and DB checks
+├── tests/              # Tests grouped by suite and shared fixtures
+├── loadtests/          # Locust scenarios and ledger reconciliation
+├── scripts/            # Report checks and CI summary
+└── docker-compose.yml  # Local service and PostgreSQL
+```
+
+## Quick start
+
+The unit tests run on Python 3.12 or later without Docker or access to external services.
+
+```bash
+git clone https://github.com/SufferHuj/LedgerFlow.git
+cd LedgerFlow
+python -m venv .venv
+```
+
+Activate the virtual environment with `source .venv/bin/activate` in Bash or Zsh, or `.\.venv\Scripts\Activate.ps1` in PowerShell. Then install the dependencies and run the tests.
+
+```bash
+python -m pip install -r requirements-dev.lock
+python -m pip install --no-deps -e .
+python -m pytest tests/unit -v
+```
+
+## Running tests
+
+### Local service and database
+
+Copy [`.env.example`](.env.example) to `.env` in the project root. Docker Compose starts PostgreSQL and the API, and Alembic applies the migrations.
+
+```bash
+docker compose up -d --build --wait
+```
+
+Check the API health endpoint at `http://127.0.0.1:8000/health`.
+
+**Use a dedicated test database.** The [database fixture](tests/db/conftest.py) rolls back changes after each test in `tests/db/`. Operations performed through the API persist for later reconciliation.
+
+```bash
+python -m pytest -v                                  # All pytest suites
+python -m pytest tests/concurrency -v                # Concurrency tests
+python -m pytest tests/unit tests/db tests/api -n 2  # Two worker processes
+```
+
+### Load testing and balance reconciliation
+
+Run Locust, then run the [reconciliation script](loadtests/reconcile.py). It checks that each account balance equals credits minus debits and that total outgoing transfers match total incoming transfers.
+
+```bash
+python -m locust -f loadtests/locustfile.py --headless -u 15 -r 5 -t 12s --host http://127.0.0.1:8000
+python -m loadtests.reconcile
+```
+
+## CI and reports
+
+On every push to `main`, [GitHub Actions](.github/workflows/ci.yml) runs Ruff, mypy, and unit tests. It then checks Alembic migrations, parallel test execution, integration scenarios, and service performance under load.
+
+CI requires at least 85% coverage for `framework/`. In the Locust run, the failure rate must stay at or below 1% and the 95th-percentile response time at or below 800 ms.
+
+Before publishing the [Allure report](https://sufferhuj.github.io/LedgerFlow/), CI [scans the results](scripts/audit_allure.py) for unmasked JWTs and test passwords.
+
+<details>
+<summary>Local Allure report and code checks</summary>
+
+Install the Allure CLI to view the report. Use `--seed` to set the initial seed for the test data generators.
+
+```bash
+python -m pytest tests/unit --seed=42 --alluredir=allure-results
+allure serve allure-results
+```
+
+```bash
+python -m alembic check
+python -m ruff check app framework tests loadtests alembic scripts
+python -m ruff format --check app framework tests loadtests alembic scripts
+python -m mypy app framework tests loadtests alembic scripts
+```
+
+</details>
+
+---
+
+<a name="ru"></a>
+
+[English](#ledgerflow) · **Русский**
+
 Сервис счетов и переводов на FastAPI и асинхронный тестовый фреймворк. Тесты проверяют защиту от двойного списания и сверяют ответы API с событиями WebSocket и проводками в PostgreSQL.
 
 **Стек** — pytest, pytest-asyncio, HTTPX, FastAPI, SQLAlchemy, PostgreSQL 16, Alembic, Schemathesis, Locust, Docker.
