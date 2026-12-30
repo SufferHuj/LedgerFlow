@@ -1,5 +1,11 @@
 # LedgerFlow
 
+[![CI & Allure Report](https://github.com/SufferHuj/LedgerFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/SufferHuj/LedgerFlow/actions/workflows/ci.yml)
+[![Allure Report](https://img.shields.io/badge/Allure_Report-GitHub_Pages-FF6C37?logo=qameta&logoColor=white)](https://sufferhuj.github.io/LedgerFlow/)
+[![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![Framework Coverage](https://img.shields.io/badge/Framework_Coverage-97.23%25-brightgreen)](https://github.com/SufferHuj/LedgerFlow/actions/workflows/ci.yml)
+[![Allure Secret Audit](https://img.shields.io/badge/Secret_Leaks-0-success)](https://github.com/SufferHuj/LedgerFlow/actions/workflows/ci.yml)
+
 Асинхронный финтех-сервис счетов и переводов (`FastAPI` + `PostgreSQL 16` + `SQLAlchemy 2.0 Async` + `Alembic`) и тестовый фреймворк к нему (`httpx.AsyncClient`, `pytest-asyncio`, `websockets`, `respx`, `Schemathesis`, `Locust`, `Allure`).
 
 Асинхронные проверки запускают одновременные списания и встречные переводы, повторяют запросы с одним ключом идемпотентности и сопоставляют события WebSocket с ответами API и записями PostgreSQL.
