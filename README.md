@@ -6,78 +6,107 @@
 [![Framework Coverage](https://img.shields.io/badge/Framework_Coverage-97.23%25-brightgreen)](https://github.com/SufferHuj/LedgerFlow/actions/workflows/ci.yml)
 [![Allure Secret Audit](https://img.shields.io/badge/Secret_Leaks-0-success)](https://github.com/SufferHuj/LedgerFlow/actions/workflows/ci.yml)
 
-Асинхронный финтех-сервис счетов и переводов (`FastAPI` + `PostgreSQL 16` + `SQLAlchemy 2.0 Async` + `Alembic`) и тестовый фреймворк к нему (`httpx.AsyncClient`, `pytest-asyncio`, `websockets`, `respx`, `Schemathesis`, `Locust`, `Allure`).
+**LedgerFlow** — сервис счетов и переводов на FastAPI и асинхронный тестовый фреймворк для него. Тесты проверяют, что при одновременных переводах деньги не списываются дважды, а ответы API, события WebSocket и проводки в PostgreSQL согласуются между собой.
 
-Асинхронные проверки запускают одновременные списания и встречные переводы, повторяют запросы с одним ключом идемпотентности и сопоставляют события WebSocket с ответами API и записями PostgreSQL.
+**Стек** — Python 3.12+, FastAPI, SQLAlchemy, PostgreSQL 16, Alembic, pytest-asyncio, HTTPX, Schemathesis, Locust, Docker, GitHub Actions и Allure.
 
-## Архитектура
+## Архитектура и уровни тестирования
 
-- **`app/`** — тестируемый сервис:
-  - Мультивалютные счета (`RUB`/`USD`/`EUR`), `NUMERIC(18, 2)` в Postgres и `Decimal` в Python без `float`, ограничения `CHECK` и `ON DELETE RESTRICT` на уровне схемы (`alembic/`).
-  - Переводы блокируют оба счёта в порядке `ORDER BY id ASC FOR UPDATE` (исключает deadlock при встречных `A -> B` и `B -> A`) и защищены `Idempotency-Key` через транзакционный `pg_advisory_xact_lock`.
-  - Двойная запись в `ledger_entries` (`DEBIT`/`CREDIT` с `balance_after`), WebSocket-брокер с публикацией строго после `commit()` (поэтому `uvicorn --workers 1`), неблокирующий `bcrypt` через `asyncio.to_thread` и ротация `refresh_tokens` в БД.
-- **`framework/`** — компактный QA-фреймворк без импортов из `app/`:
-  - `requester.py` — `AsyncRequester` поверх `httpx.AsyncClient`: проверка статусов, Pydantic-валидация, шаги Allure, cURL-дампы, ретраи только на идемпотентные запросы (или `POST` с `Idempotency-Key`).
-  - `api.py` — единый клиент `LedgerApi` с `.with_token(token)` и `.raw(...)` для негативных проверок.
-  - `masking.py` — рекурсивная маскировка паролей, JWT (`eyJ...`), `Bearer`, `Cookie`, query-параметров и текстов исключений; в CI дополнена аудитом всех файлов `allure-results` (`scripts/audit_allure.py`).
-  - `actors.py` описывает тестового пользователя и открытие счёта. `contracts.py` определяет ожидаемые ответы, `ws.py` буферизует входящие события.
-  - `db.py` сверяет баланс и проводки одним SQL-запросом без ORM сервиса. После нагрузки `loadtests/reconcile.py` использует ту же формулу для всех счетов.
-  - `seed.py` генерирует данные. Воркеры `pytest-xdist` получают общий базовый seed и собственные смещения. К email и ключам добавляется случайный идентификатор запуска для защиты от коллизий.
-- **`tests/` & `loadtests/`** — 6 слоёв проверки:
-  - `tests/unit` (`-m unit`) — офлайн-тесты самого фреймворка на `respx`.
-  - `tests/db` (`-m db`) — прямые async-проверки ограничений PostgreSQL и `rollback()`.
-  - `tests/api` (`-m api`) — REST, auth/refresh/logout, RBAC (`USER`/`ADMIN`), заморозка, WebSocket.
-  - `tests/concurrency` (`-m concurrency`) — гонки на `asyncio.gather` (double-spend, 20 повторов одного `Idempotency-Key`, 24 встречных перевода, параллельные пополнения и WS-поток).
-  - `tests/e2e`, `tests/contract` — сквозная сверка `HTTP == WS == PostgreSQL` и фаззинг OpenAPI через `Schemathesis`.
-  - `loadtests/` — нагрузочный профиль `Locust` с SLA-гейтом (`p95`, `fail_ratio`) и глобальная сверка двойной записи по всей БД (`python -m loadtests.reconcile`).
+| Набор | Что проверяется |
+| --- | --- |
+| [Unit](tests/unit/) | HTTP-клиент, обработка ошибок и маскировка секретов без подключения к сервису и БД |
+| [База данных](tests/db/) | Ограничения PostgreSQL и откат транзакций |
+| [API](tests/api/) | Авторизация, права доступа, управление счетами и уведомления WebSocket |
+| [Конкурентные операции](tests/concurrency/) | Одновременные списания, встречные переводы и повторные запросы с одним `Idempotency-Key` |
+| [E2E](tests/e2e/) | Соответствие ответа API, события WebSocket и записей в БД для одной операции |
+| [Контракты](tests/contract/) | Соответствие ответов API схеме OpenAPI на примерах, сгенерированных Schemathesis |
+| [Нагрузка](loadtests/) | Время ответа, доля ошибок и соответствие балансов проводкам после нагрузки |
 
-### Фикстуры и изоляция данных
+[Сервис](app/services/transfer_service.py) проводит списание и зачисление в одной транзакции. После её фиксации он публикует события WebSocket.
 
-`tests/conftest.py` задаёт параметры запуска и подключает фикстуры из `tests/fixtures/`. В `tests/db/` каждый тест выполняется внутри внешней транзакции. Сессии используют точки сохранения, поэтому после теста откатываются даже изменения с `commit()`.
+[Фреймворк](framework/) работает с сервисом через HTTP и WebSocket. Для проверки данных он использует собственные [модели ответов](framework/contracts.py). [LedgerVerifier](framework/db.py) сверяет балансы с проводками напрямую в PostgreSQL, без ORM-моделей приложения.
 
-API работает на отдельных соединениях. В `tests/api/conftest.py` подготовка нестандартных состояний фиксируется в БД до обращения к сервису. Для интеграционных и нагрузочных запусков используйте выделенную тестовую базу. Такие запуски сохраняют пользователей, счета и операции для последующей сверки.
+## Структура проекта
 
-## Локальный запуск (Windows PowerShell + Docker)
-
-Поднять Postgres и API:
-
-```powershell
-Copy-Item .env.example .env
-docker compose up -d --build --wait
-Invoke-RestMethod http://127.0.0.1:8000/health
+```text
+app/                приложение FastAPI и бизнес-логика
+alembic/            миграции базы данных
+framework/          клиенты API и WebSocket, контракты, генераторы данных и проверки БД
+tests/              тесты pytest и общие фикстуры
+loadtests/          сценарии Locust и сверка проводок
+scripts/            проверка результатов Allure и сводка CI
+docker-compose.yml  локальный сервис и PostgreSQL
 ```
 
-Поставить окружение по lockfile:
+## Установка и быстрый старт
 
-```powershell
+```bash
+git clone https://github.com/SufferHuj/LedgerFlow.git
+cd LedgerFlow
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.lock
-.\.venv\Scripts\python.exe -m pip install --no-deps -e .
 ```
 
-Запуск проверок:
+Активируйте окружение командой `source .venv/bin/activate` в Bash/Zsh или `.\.venv\Scripts\Activate.ps1` в PowerShell. Установите зависимости и запустите модульные тесты. Docker для этого не нужен.
 
-```powershell
-# Офлайн unit-тесты (Docker не нужен)
-.\.venv\Scripts\python.exe -m pytest tests/unit -v
-
-# Весь набор с фиксированным seed или параллельно через xdist
-.\.venv\Scripts\python.exe -m pytest -v --seed=20261218
-.\.venv\Scripts\python.exe -m pytest tests/unit tests/db tests/api -n 2 -q --seed=20261218
-
-# Нагрузка Locust + глобальная сверка двойной записи
-.\.venv\Scripts\python.exe -m locust -f loadtests/locustfile.py --headless -u 20 -r 5 -t 15s --host http://127.0.0.1:8000 --only-summary
-.\.venv\Scripts\python.exe -m loadtests.reconcile
-
-# Миграции, линтеры и типизация
-.\.venv\Scripts\python.exe -m alembic check
-.\.venv\Scripts\python.exe -m ruff check app framework tests loadtests alembic scripts
-.\.venv\Scripts\python.exe -m ruff format --check app framework tests loadtests alembic scripts
-.\.venv\Scripts\python.exe -m mypy app framework tests loadtests alembic scripts
+```bash
+python -m pip install -r requirements-dev.lock
+python -m pip install --no-deps -e .
+python -m pytest tests/unit -v
 ```
 
-## CI и Allure
+## Запуск тестов
 
-Живой отчёт последнего прогона `main`: https://sufferhuj.github.io/LedgerFlow/
+### Локальный сервис и PostgreSQL
 
-Пайплайн [`.github/workflows/ci.yml`](.github/workflows/ci.yml) гоняет `ruff` + `mypy` + `tests/unit`, затем на `postgres:16-alpine` проверяет `alembic upgrade -> downgrade -> upgrade -> check`, `xdist -n 2`, все интеграционные/конкурентные/контрактные тесты с порогом покрытия `framework >= 85%`, `Locust` + `reconcile`, аудит `allure-results` на утечки секретов и деплой отчёта с историей трендов на GitHub Pages.
+**Используйте отдельную тестовую БД.** [Фикстура БД](tests/db/conftest.py) откатывает изменения в `tests/db/` после каждого теста. Операции через API сохраняются для сверки балансов и проводок.
+
+Скопируйте [`.env.example`](.env.example) в `.env` в корне проекта. Запустите [Docker Compose](docker-compose.yml). При старте контейнера API Alembic применит миграции.
+
+```bash
+docker compose up -d --build --wait
+```
+
+Состояние сервиса можно проверить по адресу `http://127.0.0.1:8000/health`.
+
+```bash
+python -m pytest -v --seed=20261218                     # все тесты pytest
+python -m pytest tests/concurrency -v                   # конкурентные операции
+python -m pytest tests/unit tests/db tests/api -n 2     # параллельно в двух процессах
+```
+
+Параметр `--seed` задаёт начальное значение для генераторов данных. Фреймворк также добавляет случайный идентификатор запуска к адресам электронной почты и ключам идемпотентности.
+
+### Нагрузочное тестирование
+
+```bash
+python -m locust -f loadtests/locustfile.py --headless -u 15 -r 5 -t 12s --host http://127.0.0.1:8000 --only-summary
+python -m loadtests.reconcile
+```
+
+После нагрузки [скрипт сверки](loadtests/reconcile.py) проверяет, что баланс каждого счёта равен разнице между зачислениями и списаниями. Для переводов суммы списаний и зачислений по всем счетам должны совпадать.
+
+## CI и отчёты
+
+При каждом push в `main` [GitHub Actions](.github/workflows/ci.yml) запускает Ruff, mypy и модульные тесты. Затем CI проверяет миграции Alembic, параллельный запуск через pytest-xdist, интеграционные сценарии и работу сервиса под нагрузкой.
+
+Для успешного прогона покрытие `framework/` должно быть не ниже 85%, доля ошибок в Locust — не выше 1%, а 95-й процентиль времени ответа — не выше 800 мс.
+
+Перед публикацией [отчёта Allure](https://sufferhuj.github.io/LedgerFlow/) на GitHub Pages CI [проверяет результаты](scripts/audit_allure.py) на наличие незамаскированных JWT и тестовых паролей.
+
+<details>
+<summary>Локальный отчёт Allure и проверки кода</summary>
+
+pytest сохраняет результаты в `allure-results/`. Для просмотра отчёта понадобится Allure CLI.
+
+```bash
+allure serve allure-results
+```
+
+```bash
+python -m alembic check
+python -m ruff check app framework tests loadtests alembic scripts
+python -m ruff format --check app framework tests loadtests alembic scripts
+python -m mypy app framework tests loadtests alembic scripts
+```
+
+</details>
